@@ -31,23 +31,43 @@ public class AuctionCatalogService {
     private final AuctionEventPublisher eventPublisher;
 
     private static final String AUCTION_CACHE_KEY = "auction:";
+    private static final long MIN_SCHEDULE_LEAD_HOURS = 12;
 
     @Transactional
     public Auction createAuction(Auction auction, Long creatorId, String creatorUsername, Long itemId) {
         Item item = itemRepository.findById(itemId)
-                .orElseThrow(() -> new RuntimeException("Item not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Item not found"));
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime minStartTime = now.plusHours(MIN_SCHEDULE_LEAD_HOURS);
+        LocalDateTime startTime = auction.getStartTime();
+        LocalDateTime endTime = auction.getEndTime();
+        if (startTime == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Start time is required");
+        }
+        if (startTime.isBefore(minStartTime)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Start time must be at least " + MIN_SCHEDULE_LEAD_HOURS + " hours in the future");
+        }
+        if (endTime == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "End time is required");
+        }
+        if (!endTime.isAfter(startTime)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "End time must be after start time");
+        }
 
         auction.setItem(item);
         auction.setCreatorId(creatorId);
         auction.setCreatorUsername(creatorUsername);
+        auction.setStartTime(startTime);
+        auction.setEndTime(endTime);
         auction.setCurrentPrice(auction.getStartPrice());
-        auction.setStatus(AuctionStatus.ACTIVE);
+        auction.setStatus(AuctionStatus.SCHEDULED);
         auction.setBidCount(0);
         auction.setDeleted(false);
 
-        Auction savedAuction = auctionRepository.saveAndFlush(auction);
-        eventPublisher.publish(savedAuction, false);
-        return savedAuction;
+        return auctionRepository.saveAndFlush(auction);
     }
 
     public Auction getAuctionDetails(Long id) {
@@ -81,18 +101,37 @@ public class AuctionCatalogService {
         return auctionRepository.findAllByDeletedFalse();
     }
 
+    /**
+     * Activates scheduled auctions whose start time has arrived and completes active auctions past their end time.
+     */
     @Transactional
-    public Auction endAuction(Long id) {
-        Auction auction = auctionRepository.findById(id).orElseThrow(() -> new RuntimeException("Auction not found"));
-        if (auction.isDeleted()) {
-            throw new RuntimeException("Auction not found");
+    public void processScheduledAuctionTransitions() {
+        LocalDateTime now = LocalDateTime.now();
+
+        List<Auction> dueToStart = auctionRepository
+                .findAllByDeletedFalseAndStatusAndStartTimeLessThanEqual(AuctionStatus.SCHEDULED, now);
+        for (Auction auction : dueToStart) {
+            AuctionStatus nextStatus = auction.getEndTime() != null && !auction.getEndTime().isAfter(now)
+                    ? AuctionStatus.COMPLETED
+                    : AuctionStatus.ACTIVE;
+            transitionAuctionStatus(auction, nextStatus);
+            log.info("Scheduler transitioned auction {} from SCHEDULED to {}", auction.getId(), nextStatus);
         }
-        auction.setStatus(AuctionStatus.COMPLETED);
-        auction.setEndTime(LocalDateTime.now());
-        auction = auctionRepository.saveAndFlush(auction);
-        eventPublisher.publish(auction, false);
-        redisTemplate.delete(AUCTION_CACHE_KEY + id);
-        return auction;
+
+        List<Auction> dueToEnd = auctionRepository
+                .findAllByDeletedFalseAndStatusAndEndTimeLessThanEqual(AuctionStatus.ACTIVE, now);
+        for (Auction auction : dueToEnd) {
+            transitionAuctionStatus(auction, AuctionStatus.COMPLETED);
+            log.info("Scheduler transitioned auction {} from ACTIVE to COMPLETED", auction.getId());
+        }
+    }
+
+    private Auction transitionAuctionStatus(Auction auction, AuctionStatus newStatus) {
+        auction.setStatus(newStatus);
+        Auction saved = auctionRepository.saveAndFlush(auction);
+        eventPublisher.publish(saved, false);
+        redisTemplate.delete(AUCTION_CACHE_KEY + saved.getId());
+        return saved;
     }
 
     @Transactional
@@ -102,17 +141,20 @@ public class AuctionCatalogService {
             throw new RuntimeException("Auction not found");
         }
         if (auction.getBidCount() > 0) {
-            throw new RuntimeException("Cannot delete an auction that has bids. End the auction instead.");
+            throw new RuntimeException("Cannot delete an auction that has bids.");
         }
         
         if (auction.getItem() != null && auction.getItem().getImageUrl() != null) {
             s3Service.deleteImageFromS3(auction.getItem().getImageUrl());
         }
         
+        boolean wasPublished = auction.getStatus() != AuctionStatus.SCHEDULED;
         auction.setDeleted(true);
         auction.setStatus(AuctionStatus.CANCELLED);
         auction = auctionRepository.saveAndFlush(auction);
-        eventPublisher.publish(auction, true);
+        if (wasPublished) {
+            eventPublisher.publish(auction, true);
+        }
         redisTemplate.delete(AUCTION_CACHE_KEY + id);
     }
 }

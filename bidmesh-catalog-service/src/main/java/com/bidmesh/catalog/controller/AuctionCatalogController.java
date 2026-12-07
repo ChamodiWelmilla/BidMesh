@@ -36,11 +36,6 @@ public class AuctionCatalogController {
                 auction, principal.userId(), principal.username(), itemId));
     }
 
-    @PutMapping("/{id}/end")
-    public ResponseEntity<Auction> endAuction(@PathVariable Long id) {
-        return ResponseEntity.ok(auctionService.endAuction(id));
-    }
-
     @DeleteMapping("/{id}")
     public ResponseEntity<?> deleteAuction(@PathVariable Long id) {
         try {

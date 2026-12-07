@@ -14,6 +14,9 @@ interface Auction {
   };
   currentPrice: number;
   bidCount: number;
+  status: string;
+  startTime?: string;
+  endTime?: string;
 }
 
 interface BidNotification {
@@ -63,6 +66,28 @@ const AuctionDetail = () => {
     ws.activate();
     return () => ws.deactivate();
   }, [id]);
+
+  useEffect(() => {
+    if (!auction) return;
+    const targetTime =
+      auction.status === 'SCHEDULED'
+        ? auction.startTime
+        : auction.status === 'ACTIVE'
+          ? auction.endTime
+          : undefined;
+    if (!targetTime) return;
+    const delayMs = new Date(targetTime).getTime() - Date.now() + 5500;
+    if (delayMs <= 0 || delayMs > 2147483647) return;
+    const timer = window.setTimeout(() => {
+      fetch(`http://localhost:9000/api/auctions/${id}`)
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data) setAuction(data);
+        })
+        .catch(() => {});
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [auction?.status, auction?.startTime, auction?.endTime, id]);
 
   const handleBid = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,28 +201,6 @@ const AuctionDetail = () => {
                 />
               </label>
             )}
-            {auction.bidCount > 0 && (
-              <button 
-                onClick={async () => {
-                  try {
-                    const res = await fetch(`http://localhost:9000/api/auctions/${id}/end`, {
-                      method: 'PUT',
-                      headers: auth?.getAuthHeader()
-                    });
-                    if (res.ok) {
-                      toast.success('Auction ended successfully');
-                      setAuction(await res.json());
-                    } else {
-                      toast.error('Failed to end auction');
-                    }
-                  } catch (err) { toast.error('Network error'); }
-                }}
-                className="btn" 
-                style={{border: '1px solid #f59e0b', color: '#f59e0b', cursor: 'pointer', fontSize: '0.8rem', padding: '0.25rem 0.5rem', background: 'transparent'}}
-              >
-                End Auction
-              </button>
-            )}
             <button 
               onClick={async () => {
                 if (auction.bidCount > 0) return;
@@ -234,14 +237,46 @@ const AuctionDetail = () => {
       </div>
       
       <div style={{textAlign: 'center', margin: '2rem 0'}}>
-        <span style={{fontSize: '1rem', color: '#666'}}>Current Price</span>
-        <div className="price-tag" style={{fontSize: '3rem'}}>${auction.currentPrice}</div>
-        {message && <div style={{color: 'var(--primary)', fontWeight: 'bold'}}>{message}</div>}
+        <span style={{
+          display: 'inline-block',
+          marginBottom: '0.75rem',
+          padding: '0.25rem 0.75rem',
+          borderRadius: '9999px',
+          fontSize: '0.8rem',
+          fontWeight: 'bold',
+          color: 'white',
+          background: auction.status === 'SCHEDULED' ? '#d97706' : auction.status === 'COMPLETED' ? 'var(--danger)' : 'var(--success)'
+        }}>
+          {auction.status === 'SCHEDULED' ? 'Upcoming' : auction.status === 'COMPLETED' ? 'Ended' : 'Live'}
+        </span>
+        <div>
+          <span style={{fontSize: '1rem', color: '#666'}}>Current Price</span>
+          <div className="price-tag" style={{fontSize: '3rem'}}>${auction.currentPrice}</div>
+        </div>
+        {auction.startTime && (
+          <div style={{fontSize: '0.875rem', color: '#64748b', marginTop: '0.5rem'}}>
+            Starts: {new Date(auction.startTime).toLocaleString()}
+          </div>
+        )}
+        {auction.endTime && (
+          <div style={{fontSize: '0.875rem', color: '#64748b'}}>
+            Ends: {new Date(auction.endTime).toLocaleString()}
+          </div>
+        )}
+        {message && <div style={{color: 'var(--primary)', fontWeight: 'bold', marginTop: '0.5rem'}}>{message}</div>}
       </div>
 
       {auction.status === 'COMPLETED' ? (
         <div style={{textAlign: 'center', padding: '1rem', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '0.5rem', color: '#ef4444', fontWeight: 'bold'}}>
           This auction has officially ended.
+        </div>
+      ) : auction.status === 'SCHEDULED' ? (
+        <div style={{textAlign: 'center', padding: '1rem', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '0.5rem', color: '#b45309', fontWeight: 'bold'}}>
+          This auction is scheduled to start on {auction.startTime ? new Date(auction.startTime).toLocaleString() : 'its start time'}. Bidding will open once it starts.
+        </div>
+      ) : auction.status === 'CANCELLED' ? (
+        <div style={{textAlign: 'center', padding: '1rem', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '0.5rem', color: '#ef4444', fontWeight: 'bold'}}>
+          This auction has been cancelled.
         </div>
       ) : auth?.role === 'ROLE_USER' ? (
         <form onSubmit={handleBid} style={{display: 'flex', gap: '1rem'}}>

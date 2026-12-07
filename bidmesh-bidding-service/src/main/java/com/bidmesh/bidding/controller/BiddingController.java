@@ -9,6 +9,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/auctions")
 @RequiredArgsConstructor
@@ -21,5 +23,10 @@ public class BiddingController {
                                                 @RequestBody BidRequest bidRequest,
                                                 @AuthenticationPrincipal BidderPrincipal bidder) {
         return ResponseEntity.ok(biddingService.placeBid(id, bidRequest, bidder));
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
+    public ResponseEntity<Map<String, String>> handleBidRejection(RuntimeException ex) {
+        return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
     }
 }

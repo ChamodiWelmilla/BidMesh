@@ -9,6 +9,8 @@ interface Auction {
     imageUrl?: string;
   };
   currentPrice: number;
+  status: string;
+  startTime?: string;
   endTime: string;
 }
 
@@ -25,7 +27,11 @@ const AuctionList = () => {
       })
       .then(data => {
         const allAuctions = Array.isArray(data) ? data : [data];
-        setAuctions(allAuctions.filter((a: any) => a.status === 'ACTIVE'));
+        setAuctions(
+          allAuctions
+            .filter((a: any) => a.status === 'ACTIVE' || a.status === 'SCHEDULED')
+            .sort((a: any, b: any) => (a.status === b.status ? 0 : a.status === 'ACTIVE' ? -1 : 1))
+        );
         setLoading(false);
       })
       .catch(err => {
@@ -40,13 +46,21 @@ const AuctionList = () => {
 
   return (
     <div>
-      <h1>Active Auctions</h1>
+      <h1>Live &amp; Upcoming Auctions</h1>
       {auctions.length === 0 ? (
-        <p>No active auctions found. Seed some data to get started!</p>
+        <p>No active or scheduled auctions found. Seed some data to get started!</p>
       ) : (
         <div className="auction-grid">
           {auctions.map(auction => (
-            <div key={auction.id} className="card">
+            <div key={auction.id} className="card" style={{position: 'relative'}}>
+              <div style={{
+                position: 'absolute', top: '12px', right: '12px',
+                background: auction.status === 'SCHEDULED' ? '#d97706' : 'var(--success)',
+                color: 'white', padding: '0.25rem 0.6rem', borderRadius: '4px',
+                fontSize: '0.75rem', fontWeight: 'bold', zIndex: 10
+              }}>
+                {auction.status === 'SCHEDULED' ? 'Upcoming' : 'Live'}
+              </div>
               {auction.item?.imageUrl && (
                 <img 
                   src={auction.item.imageUrl.startsWith('http') ? auction.item.imageUrl : `http://localhost:9000${auction.item.imageUrl}`} 
@@ -56,9 +70,12 @@ const AuctionList = () => {
               )}
               <h3 style={{marginTop: 0}}>{auction.item?.name || (auction as any).itemName || 'Unnamed Item'}</h3>
               <p className="price-tag">${auction.currentPrice}</p>
+              {auction.status === 'SCHEDULED' && auction.startTime && (
+                <p>Starts: {new Date(auction.startTime).toLocaleString()}</p>
+              )}
               <p>Ends: {new Date(auction.endTime).toLocaleString()}</p>
               <Link to={`/auction/${auction.id}`} className="btn btn-primary" style={{textDecoration: 'none', display: 'inline-block', marginTop: '1rem'}}>
-                View Live Auction
+                {auction.status === 'SCHEDULED' ? 'View Upcoming Auction' : 'View Live Auction'}
               </Link>
             </div>
           ))}

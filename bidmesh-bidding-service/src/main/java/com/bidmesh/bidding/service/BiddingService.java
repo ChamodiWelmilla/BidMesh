@@ -55,8 +55,19 @@ public class BiddingService {
             }
 
             AuctionProjection auction = getAuctionDetails(auctionId);
-            if (auction.isDeleted() || auction.getStatus() != AuctionStatus.ACTIVE) {
+            LocalDateTime now = LocalDateTime.now();
+            if (auction.isDeleted()) {
                 throw new IllegalStateException("Auction is not active");
+            }
+            if (auction.getStatus() == AuctionStatus.SCHEDULED
+                    || (auction.getStartTime() != null && now.isBefore(auction.getStartTime()))) {
+                throw new IllegalStateException("Auction has not started yet");
+            }
+            if (auction.getStatus() != AuctionStatus.ACTIVE) {
+                throw new IllegalStateException("Auction is not active");
+            }
+            if (auction.getEndTime() != null && !now.isBefore(auction.getEndTime())) {
+                throw new IllegalStateException("Auction has already ended");
             }
             if (bidRequest.getAmount().compareTo(auction.getCurrentPrice()) <= 0) {
                 throw new IllegalArgumentException(

@@ -31,7 +31,6 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/auctions/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auctions").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.PUT, "/api/auctions/{id}/end").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/api/auctions/{id}").hasRole("ADMIN")
                 .requestMatchers("/api/items/**").hasRole("ADMIN")
                 .anyRequest().authenticated()

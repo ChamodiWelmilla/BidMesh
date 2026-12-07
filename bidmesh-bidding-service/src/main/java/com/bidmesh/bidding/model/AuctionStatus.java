@@ -1,7 +1,7 @@
 package com.bidmesh.bidding.model;
 
 public enum AuctionStatus {
-    DRAFT,
+    SCHEDULED,
     ACTIVE,
     COMPLETED,
     CANCELLED

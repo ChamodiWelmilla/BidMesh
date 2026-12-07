@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 
 interface DashboardStats {
   activeAuctions: number;
+  scheduledAuctions: number;
   completedAuctions: number;
   totalBids: number;
   totalUsers: number;
@@ -18,23 +19,46 @@ interface Auction {
   };
   currentPrice: number;
   status: string;
+  startTime?: string;
   endTime: string;
   bidCount: number;
 }
 
+const toLocalDateTimeInput = (date: Date) => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+const MIN_START_LEAD_MS = 12 * 60 * 60 * 1000;
+
+const getMinStartDate = () => new Date(Math.ceil((Date.now() + MIN_START_LEAD_MS) / 60000) * 60000);
+
+const defaultScheduleTimes = () => {
+  const start = new Date(getMinStartDate().getTime() + 60 * 1000);
+  const end = new Date(start.getTime() + 86400000);
+  return {
+    start: toLocalDateTimeInput(start),
+    end: toLocalDateTimeInput(end)
+  };
+};
+
+const toBackendLocalDateTime = (value: string) => (value.length === 16 ? `${value}:00` : value);
+
 const Dashboard = () => {
   const auth = useContext(AuthContext);
-  const [stats, setStats] = useState<DashboardStats>({ activeAuctions: 0, completedAuctions: 0, totalBids: 0, totalUsers: 0 });
+  const [stats, setStats] = useState<DashboardStats>({ activeAuctions: 0, scheduledAuctions: 0, completedAuctions: 0, totalBids: 0, totalUsers: 0 });
   const [recentAuctions, setRecentAuctions] = useState<Auction[]>([]);
   const [allAuctions, setAllAuctions] = useState<Auction[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [showAuctionsModal, setShowAuctionsModal] = useState<{show: boolean, type: 'ACTIVE' | 'COMPLETED'}>({show: false, type: 'ACTIVE'});
+  const [showAuctionsModal, setShowAuctionsModal] = useState<{show: boolean, type: 'ACTIVE' | 'SCHEDULED' | 'COMPLETED'}>({show: false, type: 'ACTIVE'});
 
   // Form State
   const [startPrice, setStartPrice] = useState('100');
   const [itemName, setItemName] = useState('');
   const [itemDescription, setItemDescription] = useState('');
+  const [startTime, setStartTime] = useState(() => defaultScheduleTimes().start);
+  const [endTime, setEndTime] = useState(() => defaultScheduleTimes().end);
   const [imageFile, setImageFile] = useState<File | null>(null);
 
   // Bid History State
@@ -67,7 +91,7 @@ const Dashboard = () => {
         
         const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
         const featured = auctions.filter((a: any) => {
-          if (a.status === 'ACTIVE') return true;
+          if (a.status === 'ACTIVE' || a.status === 'SCHEDULED') return true;
           if (a.status === 'COMPLETED') return new Date(a.endTime) >= oneDayAgo;
           return false;
         }).slice(0, 3);
@@ -75,6 +99,7 @@ const Dashboard = () => {
 
         setStats({
           activeAuctions: auctions.filter((a: any) => a.status === 'ACTIVE').length,
+          scheduledAuctions: auctions.filter((a: any) => a.status === 'SCHEDULED').length,
           completedAuctions: auctions.filter((a: any) => a.status === 'COMPLETED').length,
           totalBids: auctions.reduce((acc, a) => acc + (a.bidCount || 0), 0),
           totalUsers: 2
@@ -110,6 +135,18 @@ const Dashboard = () => {
       toast.error("Item Name is required!");
       return;
     }
+    if (!startTime || !endTime) {
+      toast.error("Start and End times are required!");
+      return;
+    }
+    if (new Date(startTime).getTime() < Date.now() + MIN_START_LEAD_MS) {
+      toast.error("Start time must be at least 12 hours from now!");
+      return;
+    }
+    if (new Date(endTime) <= new Date(startTime)) {
+      toast.error("End time must be after start time!");
+      return;
+    }
 
     try {
       // 1. Create the Item First
@@ -135,8 +172,8 @@ const Dashboard = () => {
         },
         body: JSON.stringify({ 
           startPrice: Number(startPrice),
-          startTime: new Date().toISOString(),
-          endTime: new Date(Date.now() + 86400000).toISOString()
+          startTime: toBackendLocalDateTime(startTime),
+          endTime: toBackendLocalDateTime(endTime)
         })
       });
 
@@ -152,14 +189,18 @@ const Dashboard = () => {
           }).catch(err => console.error("Image upload failed", err));
         }
 
-        toast.success('Auction created successfully!');
+        const nextSchedule = defaultScheduleTimes();
+        toast.success('Auction scheduled successfully!');
         setShowCreateForm(false);
         setImageFile(null);
         setItemName('');
         setItemDescription('');
+        setStartTime(nextSchedule.start);
+        setEndTime(nextSchedule.end);
         fetchDashboard();
       } else {
-        toast.error('Failed to create auction. Status: ' + response.status);
+        const err = await response.json().catch(() => null);
+        toast.error(err?.message || 'Failed to create auction. Status: ' + response.status);
       }
     } catch (err) {
       toast.error('Error creating auction');
@@ -173,7 +214,17 @@ const Dashboard = () => {
       <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem'}}>
         <h1>Platform Dashboard</h1>
         {auth?.role === 'ROLE_ADMIN' && (
-          <button className="btn btn-primary" onClick={() => setShowCreateForm(!showCreateForm)}>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              if (!showCreateForm) {
+                const nextSchedule = defaultScheduleTimes();
+                setStartTime(nextSchedule.start);
+                setEndTime(nextSchedule.end);
+              }
+              setShowCreateForm(!showCreateForm);
+            }}
+          >
             {showCreateForm ? 'Cancel' : '+ New Auction'}
           </button>
         )}
@@ -206,6 +257,17 @@ const Dashboard = () => {
                 <label style={{display: 'block', fontSize: '0.875rem', fontWeight: 'bold', marginBottom: '0.5rem'}}>Start Price ($)</label>
                 <input type="number" value={startPrice} onChange={e => setStartPrice(e.target.value)} style={{width: '100%', padding: '0.75rem', borderRadius: '0.375rem', border: '1px solid #ccc', boxSizing: 'border-box'}} required />
               </div>
+
+              <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem'}}>
+                <div>
+                  <label style={{display: 'block', fontSize: '0.875rem', fontWeight: 'bold', marginBottom: '0.5rem'}}>Start Time (min +12h)</label>
+                  <input type="datetime-local" min={toLocalDateTimeInput(getMinStartDate())} value={startTime} onChange={e => setStartTime(e.target.value)} style={{width: '100%', padding: '0.75rem', borderRadius: '0.375rem', border: '1px solid #ccc', boxSizing: 'border-box'}} required />
+                </div>
+                <div>
+                  <label style={{display: 'block', fontSize: '0.875rem', fontWeight: 'bold', marginBottom: '0.5rem'}}>End Time</label>
+                  <input type="datetime-local" min={startTime} value={endTime} onChange={e => setEndTime(e.target.value)} style={{width: '100%', padding: '0.75rem', borderRadius: '0.375rem', border: '1px solid #ccc', boxSizing: 'border-box'}} required />
+                </div>
+              </div>
               
               <div>
                 <label style={{display: 'block', fontSize: '0.875rem', fontWeight: 'bold', marginBottom: '0.5rem'}}>Item Image</label>
@@ -213,7 +275,7 @@ const Dashboard = () => {
               </div>
               
               <div style={{marginTop: '1.5rem'}}>
-                <button type="submit" className="btn btn-primary" style={{width: '100%', padding: '0.875rem', fontSize: '1.05rem', fontWeight: 'bold'}}>Publish Auction</button>
+                <button type="submit" className="btn btn-primary" style={{width: '100%', padding: '0.875rem', fontSize: '1.05rem', fontWeight: 'bold'}}>Schedule Auction</button>
               </div>
             </form>
           </div>
@@ -229,6 +291,16 @@ const Dashboard = () => {
         >
           <div style={{fontSize: '2.5rem', fontWeight: 'bold', color: 'var(--primary)'}}>{stats.activeAuctions}</div>
           <div style={{color: 'var(--secondary)'}}>Active Auctions</div>
+        </div>
+
+        <div 
+          className={auth?.role === 'ROLE_ADMIN' ? "card hover-card" : "card"} 
+          style={{flex: '1 1 300px', maxWidth: '400px', textAlign: 'center', cursor: auth?.role === 'ROLE_ADMIN' ? 'pointer' : 'default'}}
+          onClick={() => auth?.role === 'ROLE_ADMIN' && setShowAuctionsModal({show: true, type: 'SCHEDULED'})}
+          title={auth?.role === 'ROLE_ADMIN' ? "Click to view scheduled auctions" : ""}
+        >
+          <div style={{fontSize: '2.5rem', fontWeight: 'bold', color: '#d97706'}}>{stats.scheduledAuctions}</div>
+          <div style={{color: 'var(--secondary)'}}>Scheduled Auctions</div>
         </div>
         
         {auth?.role === 'ROLE_USER' && (
@@ -275,6 +347,11 @@ const Dashboard = () => {
                 Ended
               </div>
             )}
+            {auction.status === 'SCHEDULED' && (
+              <div style={{ position: 'absolute', top: '12px', right: '12px', background: '#d97706', color: 'white', padding: '0.25rem 0.6rem', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 'bold', zIndex: 10, boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
+                Scheduled
+              </div>
+            )}
             {auction.item?.imageUrl && (
               <img 
                 src={auction.item.imageUrl.startsWith('http') ? auction.item.imageUrl : `http://localhost:9000${auction.item.imageUrl}`} 
@@ -284,6 +361,9 @@ const Dashboard = () => {
             )}
             <h3>{auction.item?.name || (auction as any).itemName || 'Unnamed Item'}</h3>
             <p className="price-tag">${auction.currentPrice}</p>
+            {auction.status === 'SCHEDULED' && auction.startTime && (
+              <p style={{fontSize: '0.8rem', color: 'var(--secondary)'}}>Starts: {new Date(auction.startTime).toLocaleString()}</p>
+            )}
             <Link to={`/auction/${auction.id}`} className="btn" style={{border: '1px solid var(--primary)', color: 'var(--primary)', marginTop: '1rem', display: 'inline-block', textDecoration: 'none'}}>
               Monitor
             </Link>
@@ -335,7 +415,11 @@ const Dashboard = () => {
           <div className="card" style={{ width: '100%', maxWidth: '600px', maxHeight: '80vh', overflowY: 'auto', background: 'white', borderRadius: '12px', padding: '2rem', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)' }}>
             <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem'}}>
               <h2 style={{margin: 0, color: 'var(--primary)'}}>
-                {showAuctionsModal.type === 'ACTIVE' ? 'Active Auctions' : 'Completed Auctions'}
+                {showAuctionsModal.type === 'ACTIVE'
+                  ? 'Active Auctions'
+                  : showAuctionsModal.type === 'SCHEDULED'
+                    ? 'Scheduled Auctions'
+                    : 'Completed Auctions'}
               </h2>
               <button onClick={() => setShowAuctionsModal({show: false, type: 'ACTIVE'})} style={{background: 'none', border: 'none', fontSize: '2rem', cursor: 'pointer', color: 'var(--secondary)', lineHeight: '1rem'}}>&times;</button>
             </div>
