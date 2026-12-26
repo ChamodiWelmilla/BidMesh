@@ -1,5 +1,6 @@
 package com.bidmesh.catalog.controller;
 
+import com.bidmesh.catalog.repository.AuctionRepository;
 import com.bidmesh.catalog.repository.ItemRepository;
 import com.bidmesh.catalog.model.Item;
 import com.bidmesh.catalog.service.S3Service;
@@ -11,7 +12,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.util.Set;
 import java.util.UUID;
 
 @RestController
@@ -21,6 +21,7 @@ import java.util.UUID;
 public class FileUploadController {
 
     private final ItemRepository itemRepository;
+    private final AuctionRepository auctionRepository;
     private final RedisTemplate<String, Object> redisTemplate;
     private final S3Service s3Service;
 
@@ -53,10 +54,8 @@ public class FileUploadController {
             item.setImageUrl(secureUrl);
             itemRepository.save(item);
 
-            Set<String> keys = redisTemplate.keys("auction:*");
-            if (keys != null && !keys.isEmpty()) {
-                redisTemplate.delete(keys);
-            }
+            auctionRepository.findIdByItemIdAndDeletedFalse(id)
+                    .ifPresent(auctionId -> redisTemplate.delete("auction:" + auctionId));
 
             return ResponseEntity.ok("Image uploaded successfully: " + secureUrl);
         } catch (IOException e) {

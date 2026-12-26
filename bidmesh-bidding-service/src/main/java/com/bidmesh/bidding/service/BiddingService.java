@@ -7,7 +7,9 @@ import com.bidmesh.bidding.messaging.BidPlacedEvent;
 import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
 import com.bidmesh.bidding.model.Bid;
+import com.bidmesh.bidding.model.BidOutboxEvent;
 import com.bidmesh.bidding.repository.AuctionRepository;
+import com.bidmesh.bidding.repository.BidOutboxRepository;
 import com.bidmesh.bidding.repository.BidRepository;
 import com.bidmesh.bidding.security.BidderPrincipal;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -17,15 +19,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 @Service
 @RequiredArgsConstructor
@@ -37,12 +36,12 @@ public class BiddingService {
 
     private final AuctionRepository auctionRepository;
     private final BidRepository bidRepository;
+    private final BidOutboxRepository bidOutboxRepository;
     private final RedissonClient redissonClient;
     private final RedisTemplate<String, Object> redisTemplate;
-    private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
 
-    @Transactional
+    @Transactional(timeout = 15)
     public BidResponse placeBid(Long auctionId, BidRequest bidRequest, BidderPrincipal bidder) {
         if (bidRequest.getAmount() == null) {
             throw new IllegalArgumentException("Bid amount is required");
@@ -50,7 +49,7 @@ public class BiddingService {
 
         RLock lock = redissonClient.getLock(AUCTION_LOCK_KEY + auctionId);
         try {
-            if (!lock.tryLock(5, 10, TimeUnit.SECONDS)) {
+            if (!lock.tryLock(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Could not acquire lock for auction " + auctionId);
             }
 
@@ -98,7 +97,7 @@ public class BiddingService {
                     .bidTime(bidTime)
                     .bidCount(auction.getBidCount())
                     .build();
-            publishBidEvent(event);
+            saveBidEvent(event);
             redisTemplate.delete(AUCTION_CACHE_KEY + auctionId);
 
             return BidResponse.builder()
@@ -151,18 +150,17 @@ public class BiddingService {
         return auction;
     }
 
-    private void publishBidEvent(BidPlacedEvent event) {
+    private void saveBidEvent(BidPlacedEvent event) {
         try {
-            String payload = objectMapper.writeValueAsString(event);
-            kafkaTemplate.send(AUCTION_BIDS_TOPIC, event.getAuctionId().toString(), payload)
-                    .get(10, TimeUnit.SECONDS);
+            bidOutboxRepository.save(BidOutboxEvent.builder()
+                    .auctionId(event.getAuctionId())
+                    .topic(AUCTION_BIDS_TOPIC)
+                    .messageKey(event.getAuctionId().toString())
+                    .payload(objectMapper.writeValueAsString(event))
+                    .createdAt(LocalDateTime.now())
+                    .build());
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Could not serialize bid event", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while publishing bid event", e);
-        } catch (ExecutionException | TimeoutException e) {
-            throw new IllegalStateException("Could not publish bid event", e);
+            throw new IllegalStateException("Could not serialize bid event for outbox", e);
         }
     }
 }

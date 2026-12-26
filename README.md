@@ -11,7 +11,7 @@ BidMesh is a high-performance, real-time bidding and auction platform architecte
 | `bidmesh-parent` | Maven Parent | - | Root multi-module POM coordinating independent service builds and dependency versions. |
 | `bidmesh-auth-service` | Auth & User Service | `8081` | Authentication, registration, JWT issuance, and profile updates. |
 | `bidmesh-catalog-service` | Auction Catalog Service | `8082` | Creating auctions, catalog browsing, Redis cache-aside, S3 image uploads, lifecycle controls. |
-| `bidmesh-bidding-service` | Bidding Engine Service | `8083` | Owns bids and bid history; validates against its auction projection, uses Redisson locks, Kafka, and WebSockets. |
+| `bidmesh-bidding-service` | Bidding Engine Service | `8083` internally | Two instances run in Docker behind the HAProxy load balancer on host port `8085`; HAProxy checks Actuator readiness and they share PostgreSQL, Redis/Redisson, and Kafka. |
 | `gateway` | API Gateway | `9000` | Routes requests, handles CORS, and validates HS256 JWTs locally using the shared secret. |
 | `bidmesh-ui` | Frontend Application | `3000` | React + Vite UI with STOMP/SockJS WebSockets and real-time toast alerts. |
 | `lambda-compressor` | Image Compression FaaS | Cloud | AWS Lambda function automatically compressing S3 images to 800px width. |
@@ -76,13 +76,13 @@ Double-click `start-all.bat` in the root folder, or run in PowerShell:
 ```powershell
 .\start-all.bat
 ```
-This automatically boots Docker infrastructure, starts all microservices in separate windows, and starts the UI.
+This boots Docker infrastructure, two Bidding Service instances and their load balancer, then starts Auth, Catalog, Gateway, and the UI.
 
 ### Option B: Manual Startup
 
-#### 1. Start Infrastructure (Docker)
+#### 1. Start Infrastructure, Bidding Instances, and Load Balancer (Docker)
 ```powershell
-docker compose up -d
+docker compose up -d --build
 ```
 
 #### 2. Start Auth Service (Port 8081)
@@ -95,17 +95,20 @@ docker compose up -d
 .\mvnw.cmd -pl bidmesh-catalog-service spring-boot:run
 ```
 
-#### 4. Start Bidding Engine Service (Port 8083)
-```powershell
-.\mvnw.cmd -pl bidmesh-bidding-service spring-boot:run
-```
+The Bidding Service runs as two Docker instances behind HAProxy at `http://localhost:8085`. HAProxy checks each instance's `/actuator/health/readiness` endpoint every three seconds, removes an instance after two consecutive failures, and returns it after two successful checks. The Gateway routes bidding and WebSocket traffic through HAProxy by default.
 
-#### 5. Start API Gateway (Port 9000)
+#### 4. Start API Gateway (Port 9000)
 ```powershell
 .\mvnw.cmd -pl gateway spring-boot:run
 ```
 
-#### 6. Start React UI (Port 3000)
+To run a single Bidding Service directly from Maven instead, start it on port `8083`, then set the Gateway target before starting Gateway:
+```powershell
+$env:BIDDING_SERVICE_URI = "http://localhost:8083"
+.\mvnw.cmd -pl gateway spring-boot:run
+```
+
+#### 5. Start React UI (Port 3000)
 ```powershell
 cd bidmesh-ui
 npm install --legacy-peer-deps

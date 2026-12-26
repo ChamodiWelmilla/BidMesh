@@ -5,8 +5,10 @@ import com.bidmesh.bidding.dto.BidResponse;
 import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
 import com.bidmesh.bidding.model.Bid;
+import com.bidmesh.bidding.model.BidOutboxEvent;
 import com.bidmesh.bidding.repository.AuctionRepository;
 import com.bidmesh.bidding.repository.BidRepository;
+import com.bidmesh.bidding.repository.BidOutboxRepository;
 import com.bidmesh.bidding.security.BidderPrincipal;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,12 +17,10 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,25 +37,24 @@ class BiddingServiceTest {
 
     private final AuctionRepository auctionRepository = mock(AuctionRepository.class);
     private final BidRepository bidRepository = mock(BidRepository.class);
+    private final BidOutboxRepository bidOutboxRepository = mock(BidOutboxRepository.class);
     private final RedissonClient redissonClient = mock(RedissonClient.class);
     private final RLock rLock = mock(RLock.class);
     @SuppressWarnings("unchecked")
     private final RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
-    @SuppressWarnings("unchecked")
-    private final KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     private final BiddingService service = new BiddingService(
-            auctionRepository, bidRepository, redissonClient, redisTemplate, kafkaTemplate, objectMapper);
+            auctionRepository, bidRepository, bidOutboxRepository, redissonClient, redisTemplate, objectMapper);
 
     private final BidderPrincipal bidder = new BidderPrincipal(7L, "bidder@example.com", "bidder");
 
     @BeforeEach
     void setUp() throws Exception {
         when(redissonClient.getLock(anyString())).thenReturn(rLock);
-        when(rLock.tryLock(anyLong(), anyLong(), any(TimeUnit.class))).thenReturn(true);
+        when(rLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(true);
         when(rLock.isHeldByCurrentThread()).thenReturn(true);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get(anyString())).thenReturn(null);
@@ -148,9 +147,6 @@ class BiddingServiceTest {
             return b;
         });
         when(auctionRepository.saveAndFlush(any(AuctionProjection.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(kafkaTemplate.send(anyString(), anyString(), anyString()))
-                .thenReturn(CompletableFuture.completedFuture(null));
-
         BidRequest req = new BidRequest();
         req.setAmount(new BigDecimal("125.00"));
 
@@ -158,6 +154,7 @@ class BiddingServiceTest {
 
         assertEquals(99L, response.getId());
         assertEquals(new BigDecimal("125.00"), response.getAmount());
+        verify(bidOutboxRepository).save(any(BidOutboxEvent.class));
         verify(redisTemplate).delete("auction:4");
     }
 }

@@ -37,6 +37,9 @@ public class AuctionCatalogService {
     public Auction createAuction(Auction auction, Long creatorId, String creatorUsername, Long itemId) {
         Item item = itemRepository.findById(itemId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Item not found"));
+        if (auctionRepository.existsByItemId(itemId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "An auction already exists for this item");
+        }
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime minStartTime = now.plusHours(MIN_SCHEDULE_LEAD_HOURS);

@@ -35,7 +35,7 @@ spring:
       
       routes:
         - id: bidding-service-history
-          uri: http://localhost:8083
+          uri: "${BIDDING_SERVICE_URI:http://localhost:8085}"
           predicates:
             - Path=/api/bids/**
 
@@ -50,16 +50,14 @@ spring:
           predicates:
             - Path=/api/users/**
 
-        # Route for Bidding Engine Microservice (:8083)
         - id: bidding-service-bids
-          uri: http://localhost:8083
+          uri: "${BIDDING_SERVICE_URI:http://localhost:8085}"
           predicates:
             - Path=/api/auctions/{id}/bids
             - Method=POST
 
-        # Route for WebSockets (Stomp/SockJS) on Bidding Service (:8083)
         - id: bidding-service-ws
-          uri: http://localhost:8083
+          uri: "${BIDDING_SERVICE_URI:http://localhost:8085}"
           predicates:
             - Path=/ws-auction/**
 

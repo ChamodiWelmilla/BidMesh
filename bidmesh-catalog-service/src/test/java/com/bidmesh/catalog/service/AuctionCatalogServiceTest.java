@@ -191,4 +191,26 @@ class AuctionCatalogServiceTest {
         verify(eventPublisher).publish(active, true);
         verify(redisTemplate).delete("auction:21");
     }
+
+    @Test
+    void createAuctionRejectsDuplicateAuctionForSameItem() {
+        Item item = Item.builder().id(10L).name("Watch").build();
+        when(itemRepository.findById(10L)).thenReturn(Optional.of(item));
+        when(auctionRepository.existsByItemId(10L)).thenReturn(true);
+
+        LocalDateTime futureStart = LocalDateTime.now().plusHours(13);
+        Auction input = Auction.builder()
+                .startPrice(new BigDecimal("100.00"))
+                .startTime(futureStart)
+                .endTime(futureStart.plusHours(24))
+                .build();
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> service.createAuction(input, 5L, "admin", 10L));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        verify(auctionRepository, never()).saveAndFlush(any());
+        verify(eventPublisher, never()).publish(any(), anyBoolean());
+    }
 }
