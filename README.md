@@ -28,7 +28,7 @@ Each backend owns its persistence model and database. Services do not import one
 
 Kafka JSON messages are the cross-service contract; each service maintains its own event types. The Bidding WebSocket consumer atomically deduplicates bid notifications in Redis by `bidId`; its marker TTL (8 days) exceeds the `auction-bids` topic retention (7 days). Redis caches are isolated by service (`6380` for Catalog and `6381` for Bidding). There is no shared domain-model Maven module.
 
-The Gateway verifies JWT signatures locally and does not call Auth for each request. Set the same strong `JWT_SECRET` for Auth, Catalog, Bidding, and Gateway; auth endpoints, auction reads, WebSocket handshakes, health checks, and CORS preflight requests remain public, while other Gateway routes require a valid bearer token.
+The Gateway verifies JWT signatures locally and does not call Auth for each request. Set the same strong `JWT_SECRET` of at least 32 characters for Auth, Catalog, Bidding, and Gateway. It is required; there is no fallback secret. Do not commit the value to source control.
 
 ---
 
@@ -72,13 +72,25 @@ S3 is disabled by default, so the Catalog service can run locally without AWS cr
 ## 🛠️ Project Setup Instructions
 
 ### Option A: One-Click Startup (Windows)
-Double-click `start-all.bat` in the root folder, or run in PowerShell:
+Set `JWT_SECRET` in the same PowerShell session before startup. This generates a random 32-byte secret for local development:
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
+```
+
+Keep the generated value private and reuse the same value for every service. For production, inject it through a secret manager.
+
+Run `start-all.bat` from the same PowerShell session:
 ```powershell
 .\start-all.bat
 ```
 This boots Docker infrastructure, two Bidding Service instances and their load balancer, then starts Auth, Catalog, Gateway, and the UI.
 
 ### Option B: Manual Startup
+
+Set `JWT_SECRET` in the PowerShell session before starting Docker Compose or any service, using the commands above.
 
 #### 1. Start Infrastructure, Bidding Instances, and Load Balancer (Docker)
 ```powershell

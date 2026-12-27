@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class GatewaySecurityConfigTest {
-    private static final String SHARED_SECRET = "SecretKeyForBidMeshAuthentication2026";
+    private static final String SHARED_SECRET = "test-only-shared-secret-for-gateway-tests-32-bytes";
 
     private final GatewaySecurityConfig config = new GatewaySecurityConfig();
 

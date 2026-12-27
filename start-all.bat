@@ -3,6 +3,12 @@ setlocal
 set "PROJECT_DIR=%~dp0"
 pushd "%PROJECT_DIR%"
 
+if not defined JWT_SECRET (
+    echo JWT_SECRET must be set to a strong secret of at least 32 characters before startup.
+    popd
+    exit /b 1
+)
+
 echo ========================================================
 echo        Starting BidMesh Event-Driven Microservices
 echo ========================================================
