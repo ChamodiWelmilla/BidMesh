@@ -2,4 +2,8 @@
 **/target
 **/node_modules
 **/dist
+*.pem
+**/*.pem
+*.key
+**/*.key
 lambda-compressor.zip

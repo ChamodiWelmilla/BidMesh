@@ -11,7 +11,7 @@ x-bidding-service: &bidding-service
     SPRING_DATA_REDIS_HOST: redis-bidding
     SPRING_DATA_REDIS_PORT: 6379
     SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-    JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set before starting Docker Compose}
+    JWT_PUBLIC_KEYS_DIR: /run/keys/public
   depends_on:
     postgres-bidding:
       condition: service_healthy
@@ -21,6 +21,11 @@ x-bidding-service: &bidding-service
       condition: service_started
   expose:
     - "8083"
+  volumes:
+    - type: bind
+      source: ${JWT_PUBLIC_KEYS_HOST_DIR:?JWT_PUBLIC_KEYS_HOST_DIR must be set before starting Docker Compose}
+      target: /run/keys/public
+      read_only: true
   restart: unless-stopped
 
 services:

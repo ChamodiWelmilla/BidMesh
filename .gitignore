@@ -16,6 +16,8 @@ apache-maven-*/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
 ### IDEs ###
 # VS Code

@@ -12,7 +12,7 @@ BidMesh is a high-performance, real-time bidding and auction platform architecte
 | `bidmesh-auth-service` | Auth & User Service | `8081` | Authentication, registration, JWT issuance, and profile updates. |
 | `bidmesh-catalog-service` | Auction Catalog Service | `8082` | Creating auctions, catalog browsing, Redis cache-aside, S3 image uploads, lifecycle controls. |
 | `bidmesh-bidding-service` | Bidding Engine Service | `8083` internally | Two instances run in Docker behind the HAProxy load balancer on host port `8085`; HAProxy checks Actuator readiness and they share PostgreSQL, Redis/Redisson, and Kafka. |
-| `gateway` | API Gateway | `9000` | Routes requests, handles CORS, and validates HS256 JWTs locally using the shared secret. |
+| `gateway` | API Gateway | `9000` | Routes requests, handles CORS, and validates RS256 JWTs locally using the public key ring. |
 | `bidmesh-ui` | Frontend Application | `3000` | React + Vite UI with STOMP/SockJS WebSockets and real-time toast alerts. |
 | `lambda-compressor` | Image Compression FaaS | Cloud | AWS Lambda function automatically compressing S3 images to 800px width. |
 
@@ -28,7 +28,7 @@ Each backend owns its persistence model and database. Services do not import one
 
 Kafka JSON messages are the cross-service contract; each service maintains its own event types. The Bidding WebSocket consumer atomically deduplicates bid notifications in Redis by `bidId`; its marker TTL (8 days) exceeds the `auction-bids` topic retention (7 days). Redis caches are isolated by service (`6380` for Catalog and `6381` for Bidding). There is no shared domain-model Maven module.
 
-The Gateway verifies JWT signatures locally and does not call Auth for each request. Set the same strong `JWT_SECRET` of at least 32 characters for Auth, Catalog, Bidding, and Gateway. It is required; there is no fallback secret. Do not commit the value to source control.
+Auth signs JWTs with an RS256 private key. Auth, Catalog, Bidding, and Gateway verify them using public keys from `JWT_PUBLIC_KEYS_DIR`; the token `kid` header selects the matching `<kid>.pem` file. Keep the private key outside source control and Docker images. Mount the public key directory read-only into containers.
 
 ---
 
@@ -38,6 +38,7 @@ Before you begin, ensure you have the following installed:
 * **Java 17+** (the Maven Wrapper downloads the configured Maven version on first use)
 * **Node.js** (v18+) and **npm**
 * **Docker & Docker Compose** (for PostgreSQL, Redis, and Apache Kafka)
+* **OpenSSL** (to generate the local RSA JWT key pair)
 
 ---
 
@@ -72,15 +73,25 @@ S3 is disabled by default, so the Catalog service can run locally without AWS cr
 ## 🛠️ Project Setup Instructions
 
 ### Option A: One-Click Startup (Windows)
-Set `JWT_SECRET` in the same PowerShell session before startup. This generates a random 32-byte secret for local development:
+Generate the key pair once with OpenSSL. Keep the private key restricted to the service operator:
 ```powershell
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
+$keys = Join-Path $HOME ".bidmesh\jwt"
+$keyId = "bidmesh-20261227-01"
+New-Item -ItemType Directory -Force (Join-Path $keys "public") | Out-Null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out (Join-Path $keys "private.pem")
+openssl pkey -in (Join-Path $keys "private.pem") -pubout -out (Join-Path $keys "public\$keyId.pem")
+icacls $keys /inheritance:r /grant:r "$($env:USERDOMAIN)\$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F"
 ```
 
-Keep the generated value private and reuse the same value for every service. For production, inject it through a secret manager.
+Set the key paths in the same PowerShell session before starting services:
+```powershell
+$env:JWT_PRIVATE_KEY_PATH = Join-Path $keys "private.pem"
+$env:JWT_PUBLIC_KEYS_DIR = Join-Path $keys "public"
+$env:JWT_PUBLIC_KEYS_HOST_DIR = $env:JWT_PUBLIC_KEYS_DIR
+$env:JWT_KEY_ID = $keyId
+```
+
+The private key is used only by Auth. Docker Compose mounts only the public key directory read-only into Bidding containers. Use a secret manager or protected key store for production private keys.
 
 Run `start-all.bat` from the same PowerShell session:
 ```powershell
@@ -90,7 +101,7 @@ This boots Docker infrastructure, two Bidding Service instances and their load b
 
 ### Option B: Manual Startup
 
-Set `JWT_SECRET` in the PowerShell session before starting Docker Compose or any service, using the commands above.
+Set the required key-path variables in the PowerShell session before starting Docker Compose or any service, using the commands above.
 
 #### 1. Start Infrastructure, Bidding Instances, and Load Balancer (Docker)
 ```powershell
@@ -108,6 +119,8 @@ docker compose up -d --build
 ```
 
 The Bidding Service runs as two Docker instances behind HAProxy at `http://localhost:8085`. HAProxy checks each instance's `/actuator/health/readiness` endpoint every three seconds, removes an instance after two consecutive failures, and returns it after two successful checks. The Gateway routes bidding and WebSocket traffic through HAProxy by default.
+
+For key rotation, add the new public key as `<new-kid>.pem` to the public key directory and restart all verifier services. Then configure Auth with the new private key path and `JWT_KEY_ID`, and restart Auth. Keep the old public key available until its tokens expire. If a key is compromised, configure Auth with an uncompromised private key and key ID, remove the compromised public key, and restart Auth and all verifiers; tokens carrying the compromised `kid` will be rejected.
 
 #### 4. Start API Gateway (Port 9000)
 ```powershell

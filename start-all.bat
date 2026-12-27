@@ -3,8 +3,26 @@ setlocal
 set "PROJECT_DIR=%~dp0"
 pushd "%PROJECT_DIR%"
 
-if not defined JWT_SECRET (
-    echo JWT_SECRET must be set to a strong secret of at least 32 characters before startup.
+if not defined JWT_PRIVATE_KEY_PATH (
+    echo JWT_PRIVATE_KEY_PATH must point to the Auth Service RS256 private key.
+    popd
+    exit /b 1
+)
+
+if not defined JWT_PUBLIC_KEYS_DIR (
+    echo JWT_PUBLIC_KEYS_DIR must point to the RS256 public key directory.
+    popd
+    exit /b 1
+)
+
+if not defined JWT_PUBLIC_KEYS_HOST_DIR (
+    echo JWT_PUBLIC_KEYS_HOST_DIR must point to the public key directory for Docker.
+    popd
+    exit /b 1
+)
+
+if not defined JWT_KEY_ID (
+    echo JWT_KEY_ID must match the active public key filename without the .pem extension.
     popd
     exit /b 1
 )
