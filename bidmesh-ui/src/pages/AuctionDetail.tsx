@@ -53,19 +53,21 @@ const AuctionDetail = () => {
       });
 
     // Connect WebSocket
-    const ws = new WebSocketService((notification: BidNotification) => {
-      setAuction(prev => prev ? { 
-        ...prev, 
-        currentPrice: notification.currentPrice,
-        bidCount: notification.bidCount
-      } : null);
-      setMessage(`New bid by ${notification.lastBidder}!`);
-      setTimeout(() => setMessage(''), 5000);
-    }, Number(id));
+    const ws = auth?.token
+      ? new WebSocketService((notification: BidNotification) => {
+          setAuction(prev => prev ? {
+            ...prev,
+            currentPrice: notification.currentPrice,
+            bidCount: notification.bidCount
+          } : null);
+          setMessage(`New bid by ${notification.lastBidder}!`);
+          setTimeout(() => setMessage(''), 5000);
+        }, Number(id), auth.token)
+      : null;
 
-    ws.activate();
-    return () => ws.deactivate();
-  }, [id]);
+    ws?.activate();
+    return () => ws?.deactivate();
+  }, [id, auth?.token]);
 
   useEffect(() => {
     if (!auction) return;
