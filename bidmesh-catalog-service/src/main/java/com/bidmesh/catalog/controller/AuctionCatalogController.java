@@ -5,6 +5,7 @@ import com.bidmesh.catalog.model.Auction;
 import com.bidmesh.catalog.security.CatalogPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -37,6 +38,7 @@ public class AuctionCatalogController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN') or @auctionAuthorization.isCreator(#p0, authentication)")
     public ResponseEntity<?> deleteAuction(@PathVariable Long id) {
         try {
             auctionService.deleteAuction(id);
