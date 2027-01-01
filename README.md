@@ -10,7 +10,7 @@ BidMesh is a high-performance, real-time bidding and auction platform architecte
 | :--- | :--- | :---: | :--- |
 | `bidmesh-parent` | Maven Parent | - | Root multi-module POM coordinating independent service builds and dependency versions. |
 | `bidmesh-auth-service` | Auth & User Service | `8081` | Authentication, registration, JWT issuance, and profile updates. |
-| `bidmesh-catalog-service` | Auction Catalog Service | `8082` | Creating auctions, catalog browsing, Redis cache-aside, S3 image uploads, lifecycle controls. |
+| `bidmesh-catalog-service` | Auction Catalog Service | `8082` | Creating auctions, PostgreSQL-backed catalog browsing with Redis caching for item name, description, and image URL, S3 image uploads, lifecycle controls. |
 | `bidmesh-bidding-service` | Bidding Engine Service | `8083` internally | Two instances run in Docker behind the HAProxy load balancer on host port `8085`; HAProxy checks Actuator readiness and they share PostgreSQL, Redis/Redisson, and Kafka. |
 | `gateway` | API Gateway | `9000` | Routes requests, handles CORS, and validates RS256 JWTs locally using the public key ring. |
 | `bidmesh-ui` | Frontend Application | `3000` | React + Vite UI with STOMP/SockJS WebSockets and real-time toast alerts. |
@@ -26,7 +26,7 @@ Each backend owns its persistence model and database. Services do not import one
 | Catalog | Items and auctions (`bidmesh_catalog`) | Stores creator ID/name as values, not foreign keys to Auth. Publishes auction lifecycle events and consumes bid events. |
 | Bidding | Bids and its auction read projection (`bidmesh_bidding`) | Stores bidder/auction IDs as values, consumes catalog lifecycle events, and publishes accepted bids. |
 
-Kafka JSON messages are the cross-service contract; each service maintains its own event types. The Bidding WebSocket consumer atomically deduplicates bid notifications in Redis by `bidId`; its marker TTL (8 days) exceeds the `auction-bids` topic retention (7 days). Redis caches are isolated by service (`6380` for Catalog and `6381` for Bidding). There is no shared domain-model Maven module.
+Kafka JSON messages are the cross-service contract; each service maintains its own event types. Catalog caches only item name, description, and image URL in Redis; auction prices, bid counts, statuses, and bid records remain PostgreSQL-backed. Bidding uses Redis for distributed auction locks. WebSocket notifications are sent before their Redis processed marker is written, so Kafka retries can resend after failures; notifications include `bidId` for client deduplication. Failed notification records are routed to `auction-bids.DLT` after three retries for inspection or replay. There is no shared domain-model Maven module.
 
 Auth signs JWTs with an RS256 private key. Auth, Catalog, Bidding, and Gateway verify them using public keys from `JWT_PUBLIC_KEYS_DIR`; the token `kid` header selects the matching `<kid>.pem` file. Keep the private key outside source control and Docker images. Mount the public key directory read-only into containers.
 

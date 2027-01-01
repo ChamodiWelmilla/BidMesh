@@ -7,7 +7,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,7 +19,6 @@ import java.util.Optional;
 public class CatalogBidConsumer {
 
     private final AuctionRepository auctionRepository;
-    private final RedisTemplate<String, Object> redisTemplate;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(topics = "auction-bids", groupId = "bidmesh-catalog-group")
@@ -37,7 +35,6 @@ public class CatalogBidConsumer {
             auction.setCurrentPrice(event.getAmount());
             auction.setBidCount(event.getBidCount());
             auctionRepository.save(auction);
-            redisTemplate.delete("auction:" + event.getAuctionId());
         }
     }
 }

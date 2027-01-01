@@ -1,18 +1,22 @@
 package com.bidmesh.bidding.consumer;
 
+import com.bidmesh.bidding.dto.BidNotification;
 import com.bidmesh.bidding.messaging.BidPlacedEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -45,12 +49,18 @@ class BidConsumerTest {
                 .bidCount(1)
                 .build();
         when(objectMapper.readValue(payload, BidPlacedEvent.class)).thenReturn(event);
-        when(valueOperations.setIfAbsent(eq("bid-notification:processed:42"), eq("1"), any()))
-                .thenReturn(true, false);
+        when(valueOperations.get("bid-notification:sent:42")).thenReturn(null, "1");
+        when(valueOperations.setIfAbsent(eq("bid-notification:sent:42"), eq("1"), any())).thenReturn(true);
 
         consumer.broadcastBid(payload);
         consumer.broadcastBid(payload);
 
+        var ordered = inOrder(messagingTemplate, valueOperations);
+        org.mockito.ArgumentCaptor<BidNotification> notificationCaptor =
+                org.mockito.ArgumentCaptor.forClass(BidNotification.class);
+        ordered.verify(messagingTemplate).convertAndSend(eq("/topic/auction/7"), notificationCaptor.capture());
+        assertEquals(42L, notificationCaptor.getValue().getBidId());
+        ordered.verify(valueOperations).setIfAbsent(eq("bid-notification:sent:42"), eq("1"), any());
         verify(messagingTemplate, times(1)).convertAndSend(eq("/topic/auction/7"), any(Object.class));
     }
 
@@ -66,7 +76,7 @@ class BidConsumerTest {
     }
 
     @Test
-    void releasesDeduplicationKeyIfBroadcastFails() throws Exception {
+    void doesNotMarkNotificationProcessedWhenBroadcastFails() throws Exception {
         String payload = "{\"bidId\":42}";
         BidPlacedEvent event = BidPlacedEvent.builder()
                 .bidId(42L)
@@ -74,14 +84,13 @@ class BidConsumerTest {
                 .amount(new BigDecimal("125.00"))
                 .build();
         when(objectMapper.readValue(payload, BidPlacedEvent.class)).thenReturn(event);
-        when(valueOperations.setIfAbsent(eq("bid-notification:processed:42"), eq("1"), any()))
-                .thenReturn(true);
+        when(valueOperations.get("bid-notification:sent:42")).thenReturn(null);
         doThrow(new IllegalStateException("websocket send failed"))
                 .when(messagingTemplate).convertAndSend(eq("/topic/auction/7"), any(Object.class));
 
-        org.junit.jupiter.api.Assertions.assertThrows(
+        Assertions.assertThrows(
                 IllegalStateException.class, () -> consumer.broadcastBid(payload));
 
-        verify(redisTemplate).delete("bid-notification:processed:42");
+        verify(valueOperations, never()).setIfAbsent(eq("bid-notification:sent:42"), eq("1"), any());
     }
 }

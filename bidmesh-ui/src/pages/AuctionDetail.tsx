@@ -20,6 +20,7 @@ interface Auction {
 }
 
 interface BidNotification {
+  bidId: number;
   auctionId: number;
   currentPrice: number;
   lastBidder: string;
@@ -36,6 +37,7 @@ const AuctionDetail = () => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const seenBidIds = new Set<number>();
     // Fetch initial data
     setLoading(true);
     fetch(`http://localhost:9000/api/auctions/${id}`)
@@ -55,6 +57,12 @@ const AuctionDetail = () => {
     // Connect WebSocket
     const ws = auth?.token
       ? new WebSocketService((notification: BidNotification) => {
+          if (seenBidIds.has(notification.bidId)) return;
+          seenBidIds.add(notification.bidId);
+          if (seenBidIds.size > 512) {
+            const oldestBidId = seenBidIds.values().next().value;
+            if (oldestBidId !== undefined) seenBidIds.delete(oldestBidId);
+          }
           setAuction(prev => prev ? {
             ...prev,
             currentPrice: notification.currentPrice,

@@ -17,14 +17,17 @@ import java.time.Duration;
 @RequiredArgsConstructor
 @Slf4j
 public class BidConsumer {
-    private static final String PROCESSED_BID_KEY_PREFIX = "bid-notification:processed:";
-    private static final Duration DEDUPLICATION_TTL = Duration.ofDays(8);
+    private static final String PROCESSED_BID_KEY_PREFIX = "bid-notification:sent:";
+    private static final Duration DEDUPLICATION_TTL = Duration.ofDays(31);
 
     private final ObjectMapper objectMapper;
     private final SimpMessagingTemplate messagingTemplate;
     private final StringRedisTemplate redisTemplate;
 
-    @KafkaListener(topics = "auction-bids", groupId = "bidmesh-bidding-websocket")
+    @KafkaListener(
+            topics = "auction-bids",
+            groupId = "bidmesh-bidding-websocket",
+            containerFactory = "bidNotificationKafkaListenerContainerFactory")
     public void broadcastBid(String payload) throws JsonProcessingException {
         BidPlacedEvent event = objectMapper.readValue(payload, BidPlacedEvent.class);
         if (event.getBidId() == null) {
@@ -32,16 +35,13 @@ public class BidConsumer {
         }
 
         String processedKey = PROCESSED_BID_KEY_PREFIX + event.getBidId();
-        Boolean claimed = redisTemplate.opsForValue().setIfAbsent(processedKey, "1", DEDUPLICATION_TTL);
-        if (claimed == null) {
-            throw new IllegalStateException("Could not claim bid notification idempotency key");
-        }
-        if (!claimed) {
+        if (redisTemplate.opsForValue().get(processedKey) != null) {
             log.debug("Skipping duplicate bid notification for bid {}", event.getBidId());
             return;
         }
 
         BidNotification notification = BidNotification.builder()
+                .bidId(event.getBidId())
                 .auctionId(event.getAuctionId())
                 .currentPrice(event.getAmount())
                 .lastBidder(event.getBidderUsername())
@@ -49,11 +49,14 @@ public class BidConsumer {
                 .bidCount(event.getBidCount())
                 .build();
 
-        try {
-            messagingTemplate.convertAndSend("/topic/auction/" + event.getAuctionId(), notification);
-        } catch (RuntimeException e) {
-            redisTemplate.delete(processedKey);
-            throw e;
+        messagingTemplate.convertAndSend("/topic/auction/" + event.getAuctionId(), notification);
+
+        Boolean marked = redisTemplate.opsForValue().setIfAbsent(processedKey, "1", DEDUPLICATION_TTL);
+        if (marked == null) {
+            throw new IllegalStateException("Could not record bid notification delivery");
+        }
+        if (!marked) {
+            log.debug("Bid notification {} was concurrently marked as processed", event.getBidId());
         }
         log.info("Broadcast bid for auction {} at {}", event.getAuctionId(), event.getAmount());
     }

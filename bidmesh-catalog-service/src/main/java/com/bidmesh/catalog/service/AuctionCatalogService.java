@@ -1,14 +1,15 @@
 package com.bidmesh.catalog.service;
 
+import com.bidmesh.catalog.cache.AuctionItemDetails;
+import com.bidmesh.catalog.cache.AuctionItemDetailsCache;
+import com.bidmesh.catalog.repository.AuctionCatalogProjection;
 import com.bidmesh.catalog.repository.AuctionRepository;
 import com.bidmesh.catalog.repository.ItemRepository;
 import com.bidmesh.catalog.model.Auction;
 import com.bidmesh.catalog.model.AuctionStatus;
 import com.bidmesh.catalog.model.Item;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -25,12 +26,10 @@ public class AuctionCatalogService {
 
     private final AuctionRepository auctionRepository;
     private final ItemRepository itemRepository;
+    private final AuctionItemDetailsCache itemDetailsCache;
     private final S3Service s3Service;
-    private final RedisTemplate<String, Object> redisTemplate;
-    private final ObjectMapper objectMapper;
     private final AuctionEventPublisher eventPublisher;
 
-    private static final String AUCTION_CACHE_KEY = "auction:";
     private static final long MIN_SCHEDULE_LEAD_HOURS = 12;
 
     @Transactional
@@ -74,34 +73,23 @@ public class AuctionCatalogService {
     }
 
     public Auction getAuctionDetails(Long id) {
-        String key = AUCTION_CACHE_KEY + id;
-        Object cachedData = redisTemplate.opsForValue().get(key);
-
-        if (cachedData != null) {
-            try {
-                log.info("Auction {} retrieved from Redis cache", id);
-                Auction cachedAuction = objectMapper.convertValue(cachedData, Auction.class);
-                if (!cachedAuction.isDeleted()) {
-                    return cachedAuction;
-                }
-            } catch (Exception e) {
-                log.warn("Failed to convert cached data for auction {}, falling back to DB", id, e);
-            }
-        }
-
-        log.info("Auction {} not in cache, fetching from PostgreSQL", id);
-        Auction auction = auctionRepository.findById(id)
+        AuctionCatalogProjection projection = auctionRepository.findCatalogProjectionById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Auction not found"));
-        if (auction.isDeleted()) {
+        if (projection.isDeleted()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Auction not found");
         }
 
-        redisTemplate.opsForValue().set(key, auction, 10, TimeUnit.MINUTES);
-        return auction;
+        Map<Long, AuctionItemDetails> itemDetails = itemDetailsCache.getForItemIds(List.of(projection.getItemId()));
+        return toAuction(projection, itemDetails.get(projection.getItemId()));
     }
 
     public List<Auction> getAllAuctions() {
-        return auctionRepository.findAllByDeletedFalse();
+        List<AuctionCatalogProjection> projections = auctionRepository.findAllCatalogProjectionsByDeletedFalse();
+        Map<Long, AuctionItemDetails> itemDetails = itemDetailsCache.getForItemIds(
+                projections.stream().map(AuctionCatalogProjection::getItemId).toList());
+        return projections.stream()
+                .map(projection -> toAuction(projection, itemDetails.get(projection.getItemId())))
+                .toList();
     }
 
     /**
@@ -133,8 +121,32 @@ public class AuctionCatalogService {
         auction.setStatus(newStatus);
         Auction saved = auctionRepository.saveAndFlush(auction);
         eventPublisher.publish(saved, false);
-        redisTemplate.delete(AUCTION_CACHE_KEY + saved.getId());
         return saved;
+    }
+
+    private Auction toAuction(AuctionCatalogProjection projection, AuctionItemDetails itemDetails) {
+        Item item = Item.builder()
+                .id(projection.getItemId())
+                .name(itemDetails.name())
+                .description(itemDetails.description())
+                .category(projection.getItemCategory())
+                .imageUrl(itemDetails.imageUrl())
+                .build();
+
+        return Auction.builder()
+                .id(projection.getId())
+                .item(item)
+                .startPrice(projection.getStartPrice())
+                .currentPrice(projection.getCurrentPrice())
+                .startTime(projection.getStartTime())
+                .endTime(projection.getEndTime())
+                .status(projection.getStatus())
+                .creatorId(projection.getCreatorId())
+                .creatorUsername(projection.getCreatorUsername())
+                .bidCount(projection.getBidCount())
+                .deleted(projection.isDeleted())
+                .version(projection.getVersion())
+                .build();
     }
 
     @Transactional
@@ -158,6 +170,5 @@ public class AuctionCatalogService {
         if (wasPublished) {
             eventPublisher.publish(auction, true);
         }
-        redisTemplate.delete(AUCTION_CACHE_KEY + id);
     }
 }

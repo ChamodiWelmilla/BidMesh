@@ -15,8 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -40,24 +40,18 @@ class BiddingServiceTest {
     private final BidOutboxRepository bidOutboxRepository = mock(BidOutboxRepository.class);
     private final RedissonClient redissonClient = mock(RedissonClient.class);
     private final RLock rLock = mock(RLock.class);
-    @SuppressWarnings("unchecked")
-    private final RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
-    @SuppressWarnings("unchecked")
-    private final ValueOperations<String, Object> valueOperations = mock(ValueOperations.class);
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     private final BiddingService service = new BiddingService(
-            auctionRepository, bidRepository, bidOutboxRepository, redissonClient, redisTemplate, objectMapper);
+            auctionRepository, bidRepository, bidOutboxRepository, redissonClient, objectMapper);
 
     private final BidderPrincipal bidder = new BidderPrincipal(7L, "bidder@example.com", "bidder");
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp() {
         when(redissonClient.getLock(anyString())).thenReturn(rLock);
         when(rLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(true);
         when(rLock.isHeldByCurrentThread()).thenReturn(true);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(anyString())).thenReturn(null);
     }
 
     @Test
@@ -81,6 +75,23 @@ class BiddingServiceTest {
 
         assertEquals("Auction has not started yet", ex.getMessage());
         verify(bidRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void rejectsBidWhenLockCannotBeAcquired() throws Exception {
+        when(rLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(false);
+        when(rLock.isHeldByCurrentThread()).thenReturn(false);
+
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("120.00"));
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> service.placeBid(1L, req, bidder));
+
+        assertEquals("Could not acquire lock for auction 1", ex.getMessage());
+        verify(auctionRepository, never()).findById(1L);
+        verify(rLock, never()).unlock();
     }
 
     @Test
@@ -155,6 +166,42 @@ class BiddingServiceTest {
         assertEquals(99L, response.getId());
         assertEquals(new BigDecimal("125.00"), response.getAmount());
         verify(bidOutboxRepository).save(any(BidOutboxEvent.class));
-        verify(redisTemplate).delete("auction:4");
+    }
+
+    @Test
+    void releasesLockAfterTransactionCompletion() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            AuctionProjection active = AuctionProjection.builder()
+                    .id(5L)
+                    .itemName("Camera")
+                    .status(AuctionStatus.ACTIVE)
+                    .startPrice(new BigDecimal("100.00"))
+                    .currentPrice(new BigDecimal("100.00"))
+                    .startTime(LocalDateTime.now().minusMinutes(5))
+                    .endTime(LocalDateTime.now().plusHours(1))
+                    .build();
+            when(auctionRepository.findById(5L)).thenReturn(Optional.of(active));
+            when(bidRepository.saveAndFlush(any(Bid.class))).thenAnswer(inv -> {
+                Bid bid = inv.getArgument(0);
+                bid.setId(100L);
+                return bid;
+            });
+            when(auctionRepository.saveAndFlush(any(AuctionProjection.class)))
+                    .thenAnswer(inv -> inv.getArgument(0));
+            BidRequest req = new BidRequest();
+            req.setAmount(new BigDecimal("125.00"));
+
+            service.placeBid(5L, req, bidder);
+
+            verify(rLock, never()).unlock();
+            for (TransactionSynchronization synchronization
+                    : TransactionSynchronizationManager.getSynchronizations()) {
+                synchronization.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+            }
+            verify(rLock).unlock();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 }

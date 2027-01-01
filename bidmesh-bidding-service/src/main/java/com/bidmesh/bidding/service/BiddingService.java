@@ -15,12 +15,12 @@ import com.bidmesh.bidding.security.BidderPrincipal;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -28,9 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class BiddingService {
-    private static final String AUCTION_CACHE_KEY = "auction:";
     private static final String AUCTION_LOCK_KEY = "auction_lock:";
     private static final String AUCTION_BIDS_TOPIC = "auction-bids";
 
@@ -38,7 +36,6 @@ public class BiddingService {
     private final BidRepository bidRepository;
     private final BidOutboxRepository bidOutboxRepository;
     private final RedissonClient redissonClient;
-    private final RedisTemplate<String, Object> redisTemplate;
     private final ObjectMapper objectMapper;
 
     @Transactional(timeout = 15)
@@ -48,9 +45,19 @@ public class BiddingService {
         }
 
         RLock lock = redissonClient.getLock(AUCTION_LOCK_KEY + auctionId);
+        boolean releaseAfterTransaction = false;
         try {
             if (!lock.tryLock(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Could not acquire lock for auction " + auctionId);
+            }
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        unlockIfOwned(lock);
+                    }
+                });
+                releaseAfterTransaction = true;
             }
 
             AuctionProjection auction = getAuctionDetails(auctionId);
@@ -98,8 +105,6 @@ public class BiddingService {
                     .bidCount(auction.getBidCount())
                     .build();
             saveBidEvent(event);
-            redisTemplate.delete(AUCTION_CACHE_KEY + auctionId);
-
             return BidResponse.builder()
                     .id(bid.getId())
                     .amount(bid.getAmount())
@@ -111,8 +116,8 @@ public class BiddingService {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while acquiring auction lock", e);
         } finally {
-            if (lock.isHeldByCurrentThread()) {
-                lock.unlock();
+            if (!releaseAfterTransaction) {
+                unlockIfOwned(lock);
             }
         }
     }
@@ -131,22 +136,11 @@ public class BiddingService {
     }
 
     private AuctionProjection getAuctionDetails(Long id) {
-        String key = AUCTION_CACHE_KEY + id;
-        Object cachedData = redisTemplate.opsForValue().get(key);
-        if (cachedData != null) {
-            try {
-                return objectMapper.convertValue(cachedData, AuctionProjection.class);
-            } catch (IllegalArgumentException e) {
-                log.warn("Failed to convert cached auction {}, falling back to database", id, e);
-            }
-        }
-
         AuctionProjection auction = auctionRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Auction not found: " + id));
         if (auction.isDeleted()) {
             throw new IllegalArgumentException("Auction not found: " + id);
         }
-        redisTemplate.opsForValue().set(key, auction, 10, TimeUnit.MINUTES);
         return auction;
     }
 
@@ -161,6 +155,12 @@ public class BiddingService {
                     .build());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Could not serialize bid event for outbox", e);
+        }
+    }
+
+    private void unlockIfOwned(RLock lock) {
+        if (lock.isHeldByCurrentThread()) {
+            lock.unlock();
         }
     }
 }

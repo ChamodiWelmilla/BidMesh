@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 public class BidNotification {
+    private Long bidId;
     private Long auctionId;
     private BigDecimal currentPrice;
     private String lastBidder;

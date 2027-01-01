@@ -1,19 +1,21 @@
 package com.bidmesh.catalog.service;
 
+import com.bidmesh.catalog.cache.AuctionItemDetails;
+import com.bidmesh.catalog.cache.AuctionItemDetailsCache;
 import com.bidmesh.catalog.model.Auction;
 import com.bidmesh.catalog.model.AuctionStatus;
 import com.bidmesh.catalog.model.Item;
+import com.bidmesh.catalog.repository.AuctionCatalogProjection;
 import com.bidmesh.catalog.repository.AuctionRepository;
 import com.bidmesh.catalog.repository.ItemRepository;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -30,14 +33,12 @@ class AuctionCatalogServiceTest {
 
     private final AuctionRepository auctionRepository = mock(AuctionRepository.class);
     private final ItemRepository itemRepository = mock(ItemRepository.class);
+    private final AuctionItemDetailsCache itemDetailsCache = mock(AuctionItemDetailsCache.class);
     private final S3Service s3Service = mock(S3Service.class);
-    @SuppressWarnings("unchecked")
-    private final RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
-    private final ObjectMapper objectMapper = new ObjectMapper();
     private final AuctionEventPublisher eventPublisher = mock(AuctionEventPublisher.class);
 
     private final AuctionCatalogService service = new AuctionCatalogService(
-            auctionRepository, itemRepository, s3Service, redisTemplate, objectMapper, eventPublisher);
+            auctionRepository, itemRepository, itemDetailsCache, s3Service, eventPublisher);
 
     @Test
     void createAuctionMarksScheduledWithoutPublishingToKafkaWhenStartIsAtLeast12HoursAhead() {
@@ -150,8 +151,51 @@ class AuctionCatalogServiceTest {
         assertEquals(AuctionStatus.COMPLETED, dueToEnd.getStatus());
         verify(eventPublisher).publish(dueToStart, false);
         verify(eventPublisher).publish(dueToEnd, false);
-        verify(redisTemplate).delete("auction:11");
-        verify(redisTemplate).delete("auction:12");
+    }
+
+    @Test
+    void getAuctionDetailsCombinesPostgresAuctionDataWithCachedItemDetails() {
+        AuctionCatalogProjection projection = mock(AuctionCatalogProjection.class);
+        when(projection.getId()).thenReturn(13L);
+        when(projection.getItemId()).thenReturn(10L);
+        when(projection.getItemCategory()).thenReturn("Accessories");
+        when(projection.getCurrentPrice()).thenReturn(new BigDecimal("125.00"));
+        when(projection.getBidCount()).thenReturn(4L);
+        when(projection.isDeleted()).thenReturn(false);
+        when(auctionRepository.findCatalogProjectionById(13L)).thenReturn(Optional.of(projection));
+        when(itemDetailsCache.getForItemIds(anyList())).thenReturn(Map.of(
+                10L, new AuctionItemDetails("Camera", "Digital camera", "https://cdn.example.com/camera.jpg")));
+
+        Auction auction = service.getAuctionDetails(13L);
+
+        assertEquals(new BigDecimal("125.00"), auction.getCurrentPrice());
+        assertEquals(4L, auction.getBidCount());
+        assertEquals("Camera", auction.getItem().getName());
+        assertEquals("Digital camera", auction.getItem().getDescription());
+        assertEquals("https://cdn.example.com/camera.jpg", auction.getItem().getImageUrl());
+        assertEquals("Accessories", auction.getItem().getCategory());
+        verify(auctionRepository).findCatalogProjectionById(13L);
+    }
+
+    @Test
+    void getAllAuctionsCombinesPostgresAuctionDataWithCachedItemDetails() {
+        AuctionCatalogProjection projection = mock(AuctionCatalogProjection.class);
+        when(projection.getId()).thenReturn(14L);
+        when(projection.getItemId()).thenReturn(11L);
+        when(projection.getItemCategory()).thenReturn("Electronics");
+        when(projection.getCurrentPrice()).thenReturn(new BigDecimal("200.00"));
+        when(projection.isDeleted()).thenReturn(false);
+        when(auctionRepository.findAllCatalogProjectionsByDeletedFalse()).thenReturn(List.of(projection));
+        when(itemDetailsCache.getForItemIds(anyList())).thenReturn(Map.of(
+                11L, new AuctionItemDetails("Headphones", "Wireless headphones", null)));
+
+        List<Auction> auctions = service.getAllAuctions();
+
+        assertEquals(1, auctions.size());
+        assertEquals(new BigDecimal("200.00"), auctions.get(0).getCurrentPrice());
+        assertEquals("Headphones", auctions.get(0).getItem().getName());
+        assertEquals("Wireless headphones", auctions.get(0).getItem().getDescription());
+        assertEquals("Electronics", auctions.get(0).getItem().getCategory());
     }
 
     @Test
@@ -170,7 +214,6 @@ class AuctionCatalogServiceTest {
         assertTrue(scheduled.isDeleted());
         assertEquals(AuctionStatus.CANCELLED, scheduled.getStatus());
         verify(eventPublisher, never()).publish(any(), anyBoolean());
-        verify(redisTemplate).delete("auction:20");
     }
 
     @Test
@@ -189,7 +232,6 @@ class AuctionCatalogServiceTest {
         assertTrue(active.isDeleted());
         assertEquals(AuctionStatus.CANCELLED, active.getStatus());
         verify(eventPublisher).publish(active, true);
-        verify(redisTemplate).delete("auction:21");
     }
 
     @Test
