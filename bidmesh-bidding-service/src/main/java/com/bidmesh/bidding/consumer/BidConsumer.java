@@ -1,11 +1,13 @@
 package com.bidmesh.bidding.consumer;
 
+import com.bidmesh.bidding.config.KafkaConfig;
 import com.bidmesh.bidding.dto.BidNotification;
 import com.bidmesh.bidding.messaging.BidPlacedEvent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -25,13 +27,19 @@ public class BidConsumer {
     private final StringRedisTemplate redisTemplate;
 
     @KafkaListener(
-            topics = "auction-bids",
+            topics = {KafkaConfig.AUCTION_BIDS_TOPIC, KafkaConfig.WEBSOCKET_BID_REPLAY_TOPIC},
             groupId = "bidmesh-bidding-websocket",
             containerFactory = "bidNotificationKafkaListenerContainerFactory")
     public void broadcastBid(String payload) throws JsonProcessingException {
         BidPlacedEvent event = objectMapper.readValue(payload, BidPlacedEvent.class);
-        if (event.getBidId() == null) {
-            throw new IllegalArgumentException("Bid event is missing its bid ID");
+        if (event.getBidId() == null
+                || event.getAuctionId() == null
+                || event.getAmount() == null
+                || event.getAmount().signum() <= 0
+                || event.getBidderUsername() == null
+                || event.getBidTime() == null
+                || event.getBidCount() <= 0) {
+            throw new IllegalArgumentException("Bid event is missing required fields or has invalid values");
         }
 
         String processedKey = PROCESSED_BID_KEY_PREFIX + event.getBidId();
@@ -53,7 +61,7 @@ public class BidConsumer {
 
         Boolean marked = redisTemplate.opsForValue().setIfAbsent(processedKey, "1", DEDUPLICATION_TTL);
         if (marked == null) {
-            throw new IllegalStateException("Could not record bid notification delivery");
+            throw new DataAccessResourceFailureException("Could not record bid notification delivery");
         }
         if (!marked) {
             log.debug("Bid notification {} was concurrently marked as processed", event.getBidId());

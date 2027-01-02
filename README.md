@@ -16,22 +16,6 @@ BidMesh is a high-performance, real-time bidding and auction platform architecte
 | `bidmesh-ui` | Frontend Application | `3000` | React + Vite UI with STOMP/SockJS WebSockets and real-time toast alerts. |
 | `lambda-compressor` | Image Compression FaaS | Cloud | AWS Lambda function automatically compressing S3 images to 800px width. |
 
-### Service data ownership
-
-Each backend owns its persistence model and database. Services do not import one another's JPA entities or access another service's database.
-
-| Service | Owned data | Integration |
-| :--- | :--- | :--- |
-| Auth | Users, credentials, roles (`bidmesh_auth`) | Issues signed JWTs containing the user ID, display name, and role. |
-| Catalog | Items and auctions (`bidmesh_catalog`) | Stores creator ID/name as values, not foreign keys to Auth. Publishes auction lifecycle events and consumes bid events. |
-| Bidding | Bids and its auction read projection (`bidmesh_bidding`) | Stores bidder/auction IDs as values, consumes catalog lifecycle events, and publishes accepted bids. |
-
-Kafka JSON messages are the cross-service contract; each service maintains its own event types. Catalog writes auction lifecycle events to its PostgreSQL outbox in the same transaction as auction creation, transitions, or deletion; a scheduled dispatcher publishes pending rows to Kafka and marks them published after acknowledgement. A crash after Kafka accepts an event but before the database marks it published can result in a duplicate, so consumers must be idempotent. Catalog caches only item name, description, and image URL in Redis; auction prices, bid counts, statuses, and bid records remain PostgreSQL-backed. Bidding uses Redis for distributed auction locks and caches lifecycle status as a fast rejection for completed or cancelled auctions. For other cached states, bid acceptance still checks the PostgreSQL projection, including its end time; Redis read failures also fall back to PostgreSQL. WebSocket notifications are sent before their Redis processed marker is written, so Kafka retries can resend after failures; notifications include `bidId` for client deduplication. Failed notification records are routed to `auction-bids.DLT` after three retries for inspection or replay. There is no shared domain-model Maven module.
-
-Bid submissions require an `Idempotency-Key` header (1-128 characters). The key is scoped to the authenticated bidder and stored with the bid. Retrying the same auction and amount with the same key returns the original bid response; reusing the key for a different auction or amount returns `409 Conflict`. The UI reuses a key when retrying the same request after a server/network failure.
-
-Auth signs JWTs with an RS256 private key. Auth, Catalog, Bidding, and Gateway verify them using public keys from `JWT_PUBLIC_KEYS_DIR`; the token `kid` header selects the matching `<kid>.pem` file. Keep the private key outside source control and Docker images. Mount the public key directory read-only into containers.
-
 ---
 
 ## 🚀 Prerequisites
@@ -93,8 +77,6 @@ $env:JWT_PUBLIC_KEYS_HOST_DIR = $env:JWT_PUBLIC_KEYS_DIR
 $env:JWT_KEY_ID = $keyId
 ```
 
-The private key is used only by Auth. Docker Compose mounts only the public key directory read-only into Bidding containers. Use a secret manager or protected key store for production private keys.
-
 Run `start-all.bat` from the same PowerShell session:
 ```powershell
 .\start-all.bat
@@ -119,10 +101,6 @@ docker compose up -d --build
 ```powershell
 .\mvnw.cmd -pl bidmesh-catalog-service spring-boot:run
 ```
-
-The Bidding Service runs as two Docker instances behind HAProxy at `http://localhost:8085`. HAProxy checks each instance's `/actuator/health/readiness` endpoint every three seconds, removes an instance after two consecutive failures, and returns it after two successful checks. The Gateway routes bidding and WebSocket traffic through HAProxy by default.
-
-For key rotation, add the new public key as `<new-kid>.pem` to the public key directory and restart all verifier services. Then configure Auth with the new private key path and `JWT_KEY_ID`, and restart Auth. Keep the old public key available until its tokens expire. If a key is compromised, configure Auth with an uncompromised private key and key ID, remove the compromised public key, and restart Auth and all verifiers; tokens carrying the compromised `kid` will be rejected.
 
 #### 4. Start API Gateway (Port 9000)
 ```powershell
@@ -171,4 +149,3 @@ The provided Artillery test simulates **75 virtual users** simultaneously placin
    cd load-testing
    artillery run load-test.yml
    ```
-*Conflicting concurrent bids are safely rejected with `400 Bad Request` while valid bids succeed with `200 OK` with zero race conditions.*

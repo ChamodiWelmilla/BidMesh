@@ -107,6 +107,29 @@ services:
       - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
       - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
 
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.7.0
+    command:
+      - --kafka.server=kafka:29092
+      - --web.listen-address=:9308
+    depends_on:
+      - kafka
+    expose:
+      - "9308"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/bid-consumer-alerts.yml:/etc/prometheus/rules/bid-consumer-alerts.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - kafka-exporter
+    restart: unless-stopped
+
   bidding-1:
     <<: *bidding-service
 
@@ -128,3 +151,4 @@ volumes:
   postgres_auth:
   postgres_catalog:
   postgres_bidding:
+  prometheus_data:

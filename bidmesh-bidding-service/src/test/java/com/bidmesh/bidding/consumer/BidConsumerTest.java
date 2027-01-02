@@ -82,6 +82,9 @@ class BidConsumerTest {
                 .bidId(42L)
                 .auctionId(7L)
                 .amount(new BigDecimal("125.00"))
+                .bidderUsername("bidder")
+                .bidTime(LocalDateTime.now())
+                .bidCount(1)
                 .build();
         when(objectMapper.readValue(payload, BidPlacedEvent.class)).thenReturn(event);
         when(valueOperations.get("bid-notification:sent:42")).thenReturn(null);
