@@ -56,8 +56,10 @@ public class KafkaConfig {
     public NewTopic auctionBidsTopic() {
         return TopicBuilder.name(AUCTION_BIDS_TOPIC)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(7).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(7).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
@@ -65,8 +67,10 @@ public class KafkaConfig {
     public NewTopic websocketBidDeadLetterTopic() {
         return TopicBuilder.name(WEBSOCKET_BID_DLT)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
@@ -74,8 +78,10 @@ public class KafkaConfig {
     public NewTopic websocketBidReplayTopic() {
         return TopicBuilder.name(WEBSOCKET_BID_REPLAY_TOPIC)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
@@ -83,8 +89,10 @@ public class KafkaConfig {
     public NewTopic websocketBidParkingTopic() {
         return TopicBuilder.name(WEBSOCKET_BID_PARKING_TOPIC)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 

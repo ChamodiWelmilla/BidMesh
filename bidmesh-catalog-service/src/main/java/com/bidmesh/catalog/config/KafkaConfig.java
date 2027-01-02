@@ -53,7 +53,8 @@ public class KafkaConfig {
     public NewTopic auctionLifecycleTopic() {
         return TopicBuilder.name("auction-lifecycle")
                 .partitions(3)
-                .replicas(1)
+                .replicas(3)
+                .configs(Map.of("min.insync.replicas", "2"))
                 .build();
     }
 
@@ -61,8 +62,10 @@ public class KafkaConfig {
     public NewTopic catalogBidDeadLetterTopic() {
         return TopicBuilder.name(CATALOG_BID_DLT)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
@@ -70,8 +73,10 @@ public class KafkaConfig {
     public NewTopic catalogBidReplayTopic() {
         return TopicBuilder.name(CATALOG_BID_REPLAY_TOPIC)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
@@ -79,8 +84,10 @@ public class KafkaConfig {
     public NewTopic catalogBidParkingTopic() {
         return TopicBuilder.name(CATALOG_BID_PARKING_TOPIC)
                 .partitions(3)
-                .replicas(1)
-                .configs(Map.of("retention.ms", Long.toString(Duration.ofDays(30).toMillis())))
+                .replicas(3)
+                .configs(Map.of(
+                        "retention.ms", Long.toString(Duration.ofDays(30).toMillis()),
+                        "min.insync.replicas", "2"))
                 .build();
     }
 
