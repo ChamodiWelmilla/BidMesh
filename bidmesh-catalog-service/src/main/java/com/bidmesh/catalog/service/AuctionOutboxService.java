@@ -2,25 +2,24 @@ package com.bidmesh.catalog.service;
 
 import com.bidmesh.catalog.messaging.AuctionChangedEvent;
 import com.bidmesh.catalog.model.Auction;
+import com.bidmesh.catalog.model.AuctionOutboxEvent;
+import com.bidmesh.catalog.repository.AuctionOutboxRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.time.LocalDateTime;
 
 @Component
 @RequiredArgsConstructor
-public class AuctionEventPublisher {
+public class AuctionOutboxService {
     private static final String TOPIC = "auction-lifecycle";
 
-    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final AuctionOutboxRepository auctionOutboxRepository;
     private final ObjectMapper objectMapper;
 
-    public void publish(Auction auction, boolean deleted) {
+    public void enqueue(Auction auction, boolean deleted) {
         AuctionChangedEvent event = AuctionChangedEvent.builder()
                 .auctionId(auction.getId())
                 .catalogVersion(auction.getVersion() == null ? 0 : auction.getVersion())
@@ -39,16 +38,15 @@ public class AuctionEventPublisher {
                 .deleted(deleted)
                 .build();
         try {
-            String payload = objectMapper.writeValueAsString(event);
-            kafkaTemplate.send(TOPIC, auction.getId().toString(), payload)
-                    .get(10, TimeUnit.SECONDS);
+            auctionOutboxRepository.save(AuctionOutboxEvent.builder()
+                    .auctionId(auction.getId())
+                    .topic(TOPIC)
+                    .messageKey(auction.getId().toString())
+                    .payload(objectMapper.writeValueAsString(event))
+                    .createdAt(LocalDateTime.now())
+                    .build());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Could not serialize auction lifecycle event", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while publishing auction lifecycle event", e);
-        } catch (ExecutionException | TimeoutException e) {
-            throw new IllegalStateException("Could not publish auction lifecycle event", e);
         }
     }
 }

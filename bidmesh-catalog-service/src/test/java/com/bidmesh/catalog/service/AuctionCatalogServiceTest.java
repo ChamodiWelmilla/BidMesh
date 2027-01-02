@@ -35,13 +35,13 @@ class AuctionCatalogServiceTest {
     private final ItemRepository itemRepository = mock(ItemRepository.class);
     private final AuctionItemDetailsCache itemDetailsCache = mock(AuctionItemDetailsCache.class);
     private final S3Service s3Service = mock(S3Service.class);
-    private final AuctionEventPublisher eventPublisher = mock(AuctionEventPublisher.class);
+    private final AuctionOutboxService auctionOutboxService = mock(AuctionOutboxService.class);
 
     private final AuctionCatalogService service = new AuctionCatalogService(
-            auctionRepository, itemRepository, itemDetailsCache, s3Service, eventPublisher);
+            auctionRepository, itemRepository, itemDetailsCache, s3Service, auctionOutboxService);
 
     @Test
-    void createAuctionMarksScheduledWithoutPublishingToKafkaWhenStartIsAtLeast12HoursAhead() {
+    void createAuctionMarksScheduledAndEnqueuesLifecycleEvent() {
         Item item = Item.builder().id(10L).name("Watch").build();
         when(itemRepository.findById(10L)).thenReturn(Optional.of(item));
         when(auctionRepository.saveAndFlush(any(Auction.class))).thenAnswer(inv -> {
@@ -61,7 +61,7 @@ class AuctionCatalogServiceTest {
         Auction created = service.createAuction(input, 5L, "admin", 10L);
 
         assertEquals(AuctionStatus.SCHEDULED, created.getStatus());
-        verify(eventPublisher, never()).publish(any(), anyBoolean());
+        verify(auctionOutboxService).enqueue(created, false);
     }
 
     @Test
@@ -81,7 +81,7 @@ class AuctionCatalogServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
         verify(auctionRepository, never()).saveAndFlush(any());
-        verify(eventPublisher, never()).publish(any(), anyBoolean());
+        verify(auctionOutboxService, never()).enqueue(any(), anyBoolean());
     }
 
     @Test
@@ -149,8 +149,8 @@ class AuctionCatalogServiceTest {
 
         assertEquals(AuctionStatus.ACTIVE, dueToStart.getStatus());
         assertEquals(AuctionStatus.COMPLETED, dueToEnd.getStatus());
-        verify(eventPublisher).publish(dueToStart, false);
-        verify(eventPublisher).publish(dueToEnd, false);
+        verify(auctionOutboxService).enqueue(dueToStart, false);
+        verify(auctionOutboxService).enqueue(dueToEnd, false);
     }
 
     @Test
@@ -199,7 +199,7 @@ class AuctionCatalogServiceTest {
     }
 
     @Test
-    void deleteScheduledAuctionDoesNotPublishToKafka() {
+    void deleteScheduledAuctionEnqueuesCancellationEvent() {
         Auction scheduled = Auction.builder()
                 .id(20L)
                 .status(AuctionStatus.SCHEDULED)
@@ -213,11 +213,11 @@ class AuctionCatalogServiceTest {
 
         assertTrue(scheduled.isDeleted());
         assertEquals(AuctionStatus.CANCELLED, scheduled.getStatus());
-        verify(eventPublisher, never()).publish(any(), anyBoolean());
+        verify(auctionOutboxService).enqueue(scheduled, true);
     }
 
     @Test
-    void deleteActiveAuctionWithZeroBidsPublishesTombstoneToKafka() {
+    void deleteActiveAuctionWithZeroBidsEnqueuesTombstone() {
         Auction active = Auction.builder()
                 .id(21L)
                 .status(AuctionStatus.ACTIVE)
@@ -231,7 +231,7 @@ class AuctionCatalogServiceTest {
 
         assertTrue(active.isDeleted());
         assertEquals(AuctionStatus.CANCELLED, active.getStatus());
-        verify(eventPublisher).publish(active, true);
+        verify(auctionOutboxService).enqueue(active, true);
     }
 
     @Test
@@ -253,6 +253,6 @@ class AuctionCatalogServiceTest {
 
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
         verify(auctionRepository, never()).saveAndFlush(any());
-        verify(eventPublisher, never()).publish(any(), anyBoolean());
+        verify(auctionOutboxService, never()).enqueue(any(), anyBoolean());
     }
 }

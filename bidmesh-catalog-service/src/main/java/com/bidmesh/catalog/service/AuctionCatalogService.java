@@ -28,7 +28,7 @@ public class AuctionCatalogService {
     private final ItemRepository itemRepository;
     private final AuctionItemDetailsCache itemDetailsCache;
     private final S3Service s3Service;
-    private final AuctionEventPublisher eventPublisher;
+    private final AuctionOutboxService auctionOutboxService;
 
     private static final long MIN_SCHEDULE_LEAD_HOURS = 12;
 
@@ -69,7 +69,9 @@ public class AuctionCatalogService {
         auction.setBidCount(0);
         auction.setDeleted(false);
 
-        return auctionRepository.saveAndFlush(auction);
+        Auction saved = auctionRepository.saveAndFlush(auction);
+        auctionOutboxService.enqueue(saved, false);
+        return saved;
     }
 
     public Auction getAuctionDetails(Long id) {
@@ -120,7 +122,7 @@ public class AuctionCatalogService {
     private Auction transitionAuctionStatus(Auction auction, AuctionStatus newStatus) {
         auction.setStatus(newStatus);
         Auction saved = auctionRepository.saveAndFlush(auction);
-        eventPublisher.publish(saved, false);
+        auctionOutboxService.enqueue(saved, false);
         return saved;
     }
 
@@ -163,12 +165,9 @@ public class AuctionCatalogService {
             s3Service.deleteImageFromS3(auction.getItem().getImageUrl());
         }
         
-        boolean wasPublished = auction.getStatus() != AuctionStatus.SCHEDULED;
         auction.setDeleted(true);
         auction.setStatus(AuctionStatus.CANCELLED);
         auction = auctionRepository.saveAndFlush(auction);
-        if (wasPublished) {
-            eventPublisher.publish(auction, true);
-        }
+        auctionOutboxService.enqueue(auction, true);
     }
 }
