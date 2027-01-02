@@ -1,5 +1,6 @@
 package com.bidmesh.bidding.service;
 
+import com.bidmesh.bidding.cache.AuctionStatusCache;
 import com.bidmesh.bidding.dto.BidHistoryResponse;
 import com.bidmesh.bidding.dto.BidRequest;
 import com.bidmesh.bidding.dto.BidResponse;
@@ -38,6 +39,7 @@ public class BiddingService {
     private final AuctionRepository auctionRepository;
     private final BidRepository bidRepository;
     private final BidOutboxRepository bidOutboxRepository;
+    private final AuctionStatusCache auctionStatusCache;
     private final RedissonClient redissonClient;
     private final ObjectMapper objectMapper;
 
@@ -86,6 +88,11 @@ public class BiddingService {
                 return toBidResponse(previousBid);
             }
 
+            AuctionStatus cachedStatus = auctionStatusCache.getStatus(auctionId).orElse(null);
+            if (cachedStatus == AuctionStatus.COMPLETED || cachedStatus == AuctionStatus.CANCELLED) {
+                throw new IllegalStateException("Auction is not active");
+            }
+
             if (!auctionLock.tryLock(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Could not acquire lock for auction " + auctionId);
             }
@@ -113,7 +120,7 @@ public class BiddingService {
             if (auction.getStatus() != AuctionStatus.ACTIVE) {
                 throw new IllegalStateException("Auction is not active");
             }
-            if (auction.getEndTime() != null && !now.isBefore(auction.getEndTime())) {
+            if (auction.getEndTime() == null || !now.isBefore(auction.getEndTime())) {
                 throw new IllegalStateException("Auction has already ended");
             }
             if (bidRequest.getAmount().compareTo(auction.getCurrentPrice()) <= 0) {

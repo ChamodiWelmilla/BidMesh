@@ -1,5 +1,6 @@
 package com.bidmesh.bidding.service;
 
+import com.bidmesh.bidding.cache.AuctionStatusCache;
 import com.bidmesh.bidding.dto.BidRequest;
 import com.bidmesh.bidding.dto.BidResponse;
 import com.bidmesh.bidding.model.AuctionProjection;
@@ -40,18 +41,20 @@ class BiddingServiceTest {
     private final AuctionRepository auctionRepository = mock(AuctionRepository.class);
     private final BidRepository bidRepository = mock(BidRepository.class);
     private final BidOutboxRepository bidOutboxRepository = mock(BidOutboxRepository.class);
+    private final AuctionStatusCache auctionStatusCache = mock(AuctionStatusCache.class);
     private final RedissonClient redissonClient = mock(RedissonClient.class);
     private final RLock idempotencyLock = mock(RLock.class);
     private final RLock rLock = mock(RLock.class);
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     private final BiddingService service = new BiddingService(
-            auctionRepository, bidRepository, bidOutboxRepository, redissonClient, objectMapper);
+            auctionRepository, bidRepository, bidOutboxRepository, auctionStatusCache, redissonClient, objectMapper);
 
     private final BidderPrincipal bidder = new BidderPrincipal(7L, "bidder@example.com", "bidder");
 
     @BeforeEach
     void setUp() {
+        when(auctionStatusCache.getStatus(anyLong())).thenReturn(Optional.empty());
         when(redissonClient.getLock(anyString())).thenAnswer(invocation ->
                 invocation.<String>getArgument(0).startsWith("bid_idempotency:")
                         ? idempotencyLock
@@ -140,7 +143,7 @@ class BiddingServiceTest {
     }
 
     @Test
-    void rejectsBidWhenActiveAuctionIsPastEndTime() {
+    void rejectsBidWhenProjectionIsActiveButAuctionEndTimeHasPassed() {
         AuctionProjection expired = AuctionProjection.builder()
                 .id(3L)
                 .status(AuctionStatus.ACTIVE)
@@ -150,6 +153,7 @@ class BiddingServiceTest {
                 .endTime(LocalDateTime.now().minusSeconds(10))
                 .build();
         when(auctionRepository.findById(3L)).thenReturn(Optional.of(expired));
+        when(auctionStatusCache.getStatus(3L)).thenReturn(Optional.of(AuctionStatus.ACTIVE));
 
         BidRequest req = new BidRequest();
         req.setAmount(new BigDecimal("120.00"));
@@ -157,6 +161,45 @@ class BiddingServiceTest {
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
                 () -> service.placeBid(3L, req, bidder, "expired-bid"));
+
+        assertEquals("Auction has already ended", ex.getMessage());
+        verify(bidRepository, never()).saveAndFlush(any());
+        verify(auctionRepository, never()).saveAndFlush(any(AuctionProjection.class));
+        verify(bidOutboxRepository, never()).save(any());
+    }
+
+    @Test
+    void rejectsBidFromRedisTerminalStatusWithoutLoadingProjection() {
+        when(auctionStatusCache.getStatus(8L)).thenReturn(Optional.of(AuctionStatus.COMPLETED));
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("125.00"));
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> service.placeBid(8L, req, bidder, "redis-ended"));
+
+        assertEquals("Auction is not active", ex.getMessage());
+        verify(auctionRepository, never()).findById(8L);
+        verify(bidRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void rejectsBidWhenAuctionProjectionHasNoEndTime() {
+        AuctionProjection projectionWithoutEndTime = AuctionProjection.builder()
+                .id(7L)
+                .itemName("Camera")
+                .status(AuctionStatus.ACTIVE)
+                .startPrice(new BigDecimal("100.00"))
+                .currentPrice(new BigDecimal("100.00"))
+                .startTime(LocalDateTime.now().minusMinutes(5))
+                .build();
+        when(auctionRepository.findById(7L)).thenReturn(Optional.of(projectionWithoutEndTime));
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("125.00"));
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> service.placeBid(7L, req, bidder, "missing-end-time"));
 
         assertEquals("Auction has already ended", ex.getMessage());
         verify(bidRepository, never()).saveAndFlush(any());

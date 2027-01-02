@@ -1,5 +1,6 @@
 package com.bidmesh.bidding.consumer;
 
+import com.bidmesh.bidding.cache.AuctionStatusCache;
 import com.bidmesh.bidding.messaging.AuctionChangedEvent;
 import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
@@ -11,12 +12,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class AuctionProjectionConsumer {
     private final AuctionRepository auctionRepository;
+    private final AuctionStatusCache auctionStatusCache;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(topics = "auction-lifecycle", groupId = "bidmesh-bidding-projections")
@@ -53,6 +57,18 @@ public class AuctionProjectionConsumer {
         auction.setBidCount(Math.max(auction.getBidCount(), event.getBidCount()));
         auction.setDeleted(event.isDeleted());
         auctionRepository.save(auction);
+        AuctionStatus status = auction.getStatus();
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    auctionStatusCache.putStatus(event.getAuctionId(), status);
+                }
+            });
+        } else {
+            auctionStatusCache.putStatus(event.getAuctionId(), status);
+        }
         log.info("Applied catalog version {} for auction {}", event.getCatalogVersion(), event.getAuctionId());
     }
 }
