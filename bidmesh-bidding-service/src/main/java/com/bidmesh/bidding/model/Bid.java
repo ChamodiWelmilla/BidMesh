@@ -6,6 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -16,7 +17,9 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "bidding_bids")
+@Table(name = "bidding_bids", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_bidder_idempotency_key", columnNames = {"bidder_id", "idempotency_key"})
+})
 @Getter
 @Setter
 @NoArgsConstructor
@@ -44,4 +47,7 @@ public class Bid {
 
     @Column(nullable = false)
     private LocalDateTime bidTime;
+
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
 }

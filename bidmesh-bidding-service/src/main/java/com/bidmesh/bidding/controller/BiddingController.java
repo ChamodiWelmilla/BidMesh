@@ -21,8 +21,9 @@ public class BiddingController {
     @PostMapping("/{id}/bids")
     public ResponseEntity<BidResponse> placeBid(@PathVariable Long id,
                                                 @RequestBody BidRequest bidRequest,
+                                                @RequestHeader("Idempotency-Key") String idempotencyKey,
                                                 @AuthenticationPrincipal BidderPrincipal bidder) {
-        return ResponseEntity.ok(biddingService.placeBid(id, bidRequest, bidder));
+        return ResponseEntity.ok(biddingService.placeBid(id, bidRequest, bidder, idempotencyKey));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})

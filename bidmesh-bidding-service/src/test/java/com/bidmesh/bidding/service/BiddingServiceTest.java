@@ -15,8 +15,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
+import org.springframework.http.HttpStatus;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -39,6 +41,7 @@ class BiddingServiceTest {
     private final BidRepository bidRepository = mock(BidRepository.class);
     private final BidOutboxRepository bidOutboxRepository = mock(BidOutboxRepository.class);
     private final RedissonClient redissonClient = mock(RedissonClient.class);
+    private final RLock idempotencyLock = mock(RLock.class);
     private final RLock rLock = mock(RLock.class);
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
@@ -49,7 +52,12 @@ class BiddingServiceTest {
 
     @BeforeEach
     void setUp() {
-        when(redissonClient.getLock(anyString())).thenReturn(rLock);
+        when(redissonClient.getLock(anyString())).thenAnswer(invocation ->
+                invocation.<String>getArgument(0).startsWith("bid_idempotency:")
+                        ? idempotencyLock
+                        : rLock);
+        when(idempotencyLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(true);
+        when(idempotencyLock.isHeldByCurrentThread()).thenReturn(true);
         when(rLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(true);
         when(rLock.isHeldByCurrentThread()).thenReturn(true);
     }
@@ -71,7 +79,7 @@ class BiddingServiceTest {
 
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
-                () -> service.placeBid(1L, req, bidder));
+                () -> service.placeBid(1L, req, bidder, "scheduled-bid"));
 
         assertEquals("Auction has not started yet", ex.getMessage());
         verify(bidRepository, never()).saveAndFlush(any());
@@ -80,18 +88,32 @@ class BiddingServiceTest {
     @Test
     void rejectsBidWhenLockCannotBeAcquired() throws Exception {
         when(rLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(false);
-        when(rLock.isHeldByCurrentThread()).thenReturn(false);
 
         BidRequest req = new BidRequest();
         req.setAmount(new BigDecimal("120.00"));
 
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
-                () -> service.placeBid(1L, req, bidder));
+                () -> service.placeBid(1L, req, bidder, "locked-bid"));
 
         assertEquals("Could not acquire lock for auction 1", ex.getMessage());
         verify(auctionRepository, never()).findById(1L);
+        verify(idempotencyLock).unlock();
         verify(rLock, never()).unlock();
+    }
+
+    @Test
+    void asksClientToRetryWithSameKeyWhenThatRequestIsStillProcessing() throws Exception {
+        when(idempotencyLock.tryLock(anyLong(), any(TimeUnit.class))).thenReturn(false);
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("120.00"));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> service.placeBid(1L, req, bidder, "in-progress-bid"));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatusCode());
+        verify(bidRepository, never()).findByBidderIdAndIdempotencyKey(anyLong(), anyString());
     }
 
     @Test
@@ -111,7 +133,7 @@ class BiddingServiceTest {
 
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
-                () -> service.placeBid(2L, req, bidder));
+                () -> service.placeBid(2L, req, bidder, "early-bid"));
 
         assertEquals("Auction has not started yet", ex.getMessage());
         verify(bidRepository, never()).saveAndFlush(any());
@@ -134,7 +156,7 @@ class BiddingServiceTest {
 
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
-                () -> service.placeBid(3L, req, bidder));
+                () -> service.placeBid(3L, req, bidder, "expired-bid"));
 
         assertEquals("Auction has already ended", ex.getMessage());
         verify(bidRepository, never()).saveAndFlush(any());
@@ -161,11 +183,60 @@ class BiddingServiceTest {
         BidRequest req = new BidRequest();
         req.setAmount(new BigDecimal("125.00"));
 
-        BidResponse response = service.placeBid(4L, req, bidder);
+        BidResponse response = service.placeBid(4L, req, bidder, "accepted-bid");
 
         assertEquals(99L, response.getId());
         assertEquals(new BigDecimal("125.00"), response.getAmount());
         verify(bidOutboxRepository).save(any(BidOutboxEvent.class));
+        org.mockito.ArgumentCaptor<Bid> bidCaptor = org.mockito.ArgumentCaptor.forClass(Bid.class);
+        verify(bidRepository).saveAndFlush(bidCaptor.capture());
+        assertEquals("accepted-bid", bidCaptor.getValue().getIdempotencyKey());
+    }
+
+    @Test
+    void returnsOriginalBidForRepeatedIdempotencyKey() {
+        Bid previousBid = Bid.builder()
+                .id(101L)
+                .auctionId(6L)
+                .bidderId(bidder.userId())
+                .bidderUsername(bidder.username())
+                .amount(new BigDecimal("125.00"))
+                .bidTime(LocalDateTime.now().minusMinutes(1))
+                .build();
+        when(bidRepository.findByBidderIdAndIdempotencyKey(bidder.userId(), "retry-bid"))
+                .thenReturn(Optional.of(previousBid));
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("125.00"));
+
+        BidResponse response = service.placeBid(6L, req, bidder, "retry-bid");
+
+        assertEquals(101L, response.getId());
+        assertEquals(new BigDecimal("125.00"), response.getAmount());
+        verify(auctionRepository, never()).findById(6L);
+        verify(bidRepository, never()).saveAndFlush(any());
+        verify(bidOutboxRepository, never()).save(any());
+    }
+
+    @Test
+    void rejectsReusingIdempotencyKeyForDifferentRequest() {
+        Bid previousBid = Bid.builder()
+                .id(102L)
+                .auctionId(6L)
+                .bidderId(bidder.userId())
+                .amount(new BigDecimal("125.00"))
+                .build();
+        when(bidRepository.findByBidderIdAndIdempotencyKey(bidder.userId(), "retry-bid"))
+                .thenReturn(Optional.of(previousBid));
+        BidRequest req = new BidRequest();
+        req.setAmount(new BigDecimal("130.00"));
+
+        ResponseStatusException ex = assertThrows(
+                ResponseStatusException.class,
+                () -> service.placeBid(6L, req, bidder, "retry-bid"));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        verify(auctionRepository, never()).findById(6L);
+        verify(bidRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -192,14 +263,16 @@ class BiddingServiceTest {
             BidRequest req = new BidRequest();
             req.setAmount(new BigDecimal("125.00"));
 
-            service.placeBid(5L, req, bidder);
+            service.placeBid(5L, req, bidder, "transaction-bid");
 
             verify(rLock, never()).unlock();
+            verify(idempotencyLock, never()).unlock();
             for (TransactionSynchronization synchronization
                     : TransactionSynchronizationManager.getSynchronizations()) {
                 synchronization.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
             }
             verify(rLock).unlock();
+            verify(idempotencyLock).unlock();
         } finally {
             TransactionSynchronizationManager.clearSynchronization();
         }

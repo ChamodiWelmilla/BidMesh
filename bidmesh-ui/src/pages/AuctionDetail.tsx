@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext } from 'react';
+import { useState, useEffect, useContext, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { WebSocketService } from '../services/WebSocketService';
 import { AuthContext } from '../App';
@@ -35,6 +35,7 @@ const AuctionDetail = () => {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const pendingBidRequest = useRef<{ amount: string; key: string } | null>(null);
 
   useEffect(() => {
     const seenBidIds = new Set<number>();
@@ -101,17 +102,26 @@ const AuctionDetail = () => {
 
   const handleBid = async (e: React.FormEvent) => {
     e.preventDefault();
+    const submittedAmount = bidAmount.trim();
+    const pendingRequest = pendingBidRequest.current;
+    const idempotencyKey = pendingRequest?.amount === submittedAmount
+      ? pendingRequest.key
+      : crypto.randomUUID();
+    pendingBidRequest.current = { amount: submittedAmount, key: idempotencyKey };
+
     try {
       const response = await fetch(`http://localhost:9000/api/auctions/${id}/bids`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
           ...auth?.getAuthHeader()
         },
         body: JSON.stringify({ amount: Number(bidAmount) })
       });
 
       if (!response.ok) {
+        if (response.status < 500) pendingBidRequest.current = null;
         if (response.status === 403) {
           toast.error('Access Denied: Only regular users can place bids.');
         } else {
@@ -119,6 +129,7 @@ const AuctionDetail = () => {
           toast.error(err.message || 'Bid failed');
         }
       } else {
+        pendingBidRequest.current = null;
         setBidAmount('');
       }
     } catch (err) {

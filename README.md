@@ -28,6 +28,8 @@ Each backend owns its persistence model and database. Services do not import one
 
 Kafka JSON messages are the cross-service contract; each service maintains its own event types. Catalog caches only item name, description, and image URL in Redis; auction prices, bid counts, statuses, and bid records remain PostgreSQL-backed. Bidding uses Redis for distributed auction locks. WebSocket notifications are sent before their Redis processed marker is written, so Kafka retries can resend after failures; notifications include `bidId` for client deduplication. Failed notification records are routed to `auction-bids.DLT` after three retries for inspection or replay. There is no shared domain-model Maven module.
 
+Bid submissions require an `Idempotency-Key` header (1-128 characters). The key is scoped to the authenticated bidder and stored with the bid. Retrying the same auction and amount with the same key returns the original bid response; reusing the key for a different auction or amount returns `409 Conflict`. The UI reuses a key when retrying the same request after a server/network failure.
+
 Auth signs JWTs with an RS256 private key. Auth, Catalog, Bidding, and Gateway verify them using public keys from `JWT_PUBLIC_KEYS_DIR`; the token `kid` header selects the matching `<kid>.pem` file. Keep the private key outside source control and Docker images. Mount the public key directory read-only into containers.
 
 ---
