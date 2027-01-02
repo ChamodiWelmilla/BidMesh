@@ -9,6 +9,9 @@ import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -16,26 +19,40 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 @Slf4j
 public class BiddingKafkaRecoveryCoordinator {
+    private final DataSource dataSource;
     private final RedisConnectionFactory redisConnectionFactory;
     private final Set<MessageListenerContainer> pausedContainers = ConcurrentHashMap.newKeySet();
 
-    public void pauseUntilRedisRecovers(MessageListenerContainer container) {
+    public void pauseUntilDependenciesRecover(MessageListenerContainer container) {
         container.pause();
         pausedContainers.add(container);
-        log.warn("Paused WebSocket bid partition while waiting for Redis recovery");
+        log.warn("Paused WebSocket bid partition while waiting for PostgreSQL and Redis recovery");
     }
 
     @Scheduled(fixedDelay = 5000)
-    public void resumeWhenRedisRecovers() {
-        if (pausedContainers.isEmpty() || !isRedisAvailable()) {
+    public void resumeWhenDependenciesRecover() {
+        if (pausedContainers.isEmpty() || !areDependenciesAvailable()) {
             return;
         }
 
         for (MessageListenerContainer container : pausedContainers) {
             if (pausedContainers.remove(container)) {
                 container.resume();
-                log.info("Resumed WebSocket bid partition after Redis recovery");
+                log.info("Resumed WebSocket bid partition after dependency recovery");
             }
+        }
+    }
+
+    private boolean areDependenciesAvailable() {
+        return isDatabaseAvailable() && isRedisAvailable();
+    }
+
+    private boolean isDatabaseAvailable() {
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.isValid(2);
+        } catch (SQLException e) {
+            log.debug("PostgreSQL is not ready to resume WebSocket bid processing", e);
+            return false;
         }
     }
 

@@ -5,6 +5,7 @@ import com.bidmesh.bidding.messaging.AuctionChangedEvent;
 import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
 import com.bidmesh.bidding.repository.AuctionRepository;
+import com.bidmesh.bidding.repository.ProcessedEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -21,10 +22,14 @@ import static org.mockito.Mockito.when;
 
 class AuctionProjectionConsumerTest {
     private final AuctionRepository auctionRepository = mock(AuctionRepository.class);
+    private final ProcessedEventRepository processedEventRepository = mock(ProcessedEventRepository.class);
     private final AuctionStatusCache auctionStatusCache = mock(AuctionStatusCache.class);
     private final AuctionProjectionConsumer consumer =
             new AuctionProjectionConsumer(
-                    auctionRepository, auctionStatusCache, new ObjectMapper().findAndRegisterModules());
+                    auctionRepository,
+                    processedEventRepository,
+                    auctionStatusCache,
+                    new ObjectMapper().findAndRegisterModules());
 
     @Test
     void appliesCompletedLifecycleEventToAuctionProjection() throws Exception {
@@ -54,6 +59,7 @@ class AuctionProjectionConsumerTest {
         assertEquals(AuctionStatus.COMPLETED, projection.getStatus());
         assertEquals(4, projection.getCatalogVersion());
         verify(auctionRepository).save(projection);
+        verify(processedEventRepository).deleteForAuction("bidmesh-bidding-websocket", 42L);
         verify(auctionStatusCache).putStatus(42L, AuctionStatus.COMPLETED);
     }
 
@@ -79,6 +85,7 @@ class AuctionProjectionConsumerTest {
 
         assertEquals(AuctionStatus.ACTIVE, projection.getStatus());
         verify(auctionRepository, org.mockito.Mockito.never()).save(any(AuctionProjection.class));
+        verify(processedEventRepository, never()).deleteForAuction(any(), any());
         verify(auctionStatusCache, never()).putStatus(any(), any());
     }
 }

@@ -5,6 +5,7 @@ import com.bidmesh.bidding.messaging.AuctionChangedEvent;
 import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
 import com.bidmesh.bidding.repository.AuctionRepository;
+import com.bidmesh.bidding.repository.ProcessedEventRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Slf4j
 public class AuctionProjectionConsumer {
     private final AuctionRepository auctionRepository;
+    private final ProcessedEventRepository processedEventRepository;
     private final AuctionStatusCache auctionStatusCache;
     private final ObjectMapper objectMapper;
 
@@ -58,6 +60,9 @@ public class AuctionProjectionConsumer {
         auction.setDeleted(event.isDeleted());
         auctionRepository.save(auction);
         AuctionStatus status = auction.getStatus();
+        if (status == AuctionStatus.COMPLETED) {
+            processedEventRepository.deleteForAuction("bidmesh-bidding-websocket", event.getAuctionId());
+        }
         if (TransactionSynchronizationManager.isSynchronizationActive()
                 && TransactionSynchronizationManager.isActualTransactionActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

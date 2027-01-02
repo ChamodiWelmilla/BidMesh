@@ -192,7 +192,7 @@ public class KafkaConfig {
                     throw new IllegalStateException("Listener container is required for Kafka backoff handling");
                 }
                 if (isTransientFailure(exception) && nextBackOff > 4000L) {
-                    recoveryCoordinator.pauseUntilRedisRecovers(container);
+                    recoveryCoordinator.pauseUntilDependenciesRecover(container);
                     return;
                 }
                 container.pause();

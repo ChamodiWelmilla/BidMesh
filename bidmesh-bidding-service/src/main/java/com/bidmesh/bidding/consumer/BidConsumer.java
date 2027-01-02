@@ -3,33 +3,34 @@ package com.bidmesh.bidding.consumer;
 import com.bidmesh.bidding.config.KafkaConfig;
 import com.bidmesh.bidding.dto.BidNotification;
 import com.bidmesh.bidding.messaging.BidPlacedEvent;
+import com.bidmesh.bidding.model.AuctionStatus;
+import com.bidmesh.bidding.repository.AuctionRepository;
+import com.bidmesh.bidding.repository.ProcessedEventRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
-
-import java.time.Duration;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class BidConsumer {
-    private static final String PROCESSED_BID_KEY_PREFIX = "bid-notification:sent:";
-    private static final Duration DEDUPLICATION_TTL = Duration.ofDays(31);
+    private static final String CONSUMER_NAME = "bidmesh-bidding-websocket";
 
     private final ObjectMapper objectMapper;
     private final SimpMessagingTemplate messagingTemplate;
-    private final StringRedisTemplate redisTemplate;
+    private final ProcessedEventRepository processedEventRepository;
+    private final AuctionRepository auctionRepository;
 
     @KafkaListener(
             topics = {KafkaConfig.AUCTION_BIDS_TOPIC, KafkaConfig.WEBSOCKET_BID_REPLAY_TOPIC},
             groupId = "bidmesh-bidding-websocket",
             containerFactory = "bidNotificationKafkaListenerContainerFactory")
+    @Transactional
     public void broadcastBid(String payload) throws JsonProcessingException {
         BidPlacedEvent event = objectMapper.readValue(payload, BidPlacedEvent.class);
         if (event.getBidId() == null
@@ -42,9 +43,18 @@ public class BidConsumer {
             throw new IllegalArgumentException("Bid event is missing required fields or has invalid values");
         }
 
-        String processedKey = PROCESSED_BID_KEY_PREFIX + event.getBidId();
-        if (redisTemplate.opsForValue().get(processedKey) != null) {
-            log.debug("Skipping duplicate bid notification for bid {}", event.getBidId());
+        String eventId = event.getEventId() == null || event.getEventId().isBlank()
+                ? "bid:" + event.getBidId()
+                : event.getEventId();
+        if (auctionRepository.findById(event.getAuctionId())
+                .map(auction -> auction.getStatus() == AuctionStatus.COMPLETED)
+                .orElse(false)) {
+            processedEventRepository.deleteForAuction(CONSUMER_NAME, event.getAuctionId());
+            log.debug("Skipping WebSocket bid event {} for completed auction {}", eventId, event.getAuctionId());
+            return;
+        }
+        if (processedEventRepository.insertIfAbsent(CONSUMER_NAME, eventId, event.getAuctionId()) == 0) {
+            log.debug("Skipping duplicate WebSocket bid event {}", eventId);
             return;
         }
 
@@ -59,13 +69,6 @@ public class BidConsumer {
 
         messagingTemplate.convertAndSend("/topic/auction/" + event.getAuctionId(), notification);
 
-        Boolean marked = redisTemplate.opsForValue().setIfAbsent(processedKey, "1", DEDUPLICATION_TTL);
-        if (marked == null) {
-            throw new DataAccessResourceFailureException("Could not record bid notification delivery");
-        }
-        if (!marked) {
-            log.debug("Bid notification {} was concurrently marked as processed", event.getBidId());
-        }
         log.info("Broadcast bid for auction {} at {}", event.getAuctionId(), event.getAmount());
     }
 }

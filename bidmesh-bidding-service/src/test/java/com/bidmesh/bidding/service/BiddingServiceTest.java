@@ -7,6 +7,7 @@ import com.bidmesh.bidding.model.AuctionProjection;
 import com.bidmesh.bidding.model.AuctionStatus;
 import com.bidmesh.bidding.model.Bid;
 import com.bidmesh.bidding.model.BidOutboxEvent;
+import com.bidmesh.bidding.messaging.BidPlacedEvent;
 import com.bidmesh.bidding.repository.AuctionRepository;
 import com.bidmesh.bidding.repository.BidRepository;
 import com.bidmesh.bidding.repository.BidOutboxRepository;
@@ -206,7 +207,7 @@ class BiddingServiceTest {
     }
 
     @Test
-    void acceptsBidWhenAuctionIsActiveWithinWindow() {
+    void acceptsBidWhenAuctionIsActiveWithinWindow() throws Exception {
         AuctionProjection active = AuctionProjection.builder()
                 .id(4L)
                 .itemName("Camera")
@@ -230,7 +231,12 @@ class BiddingServiceTest {
 
         assertEquals(99L, response.getId());
         assertEquals(new BigDecimal("125.00"), response.getAmount());
-        verify(bidOutboxRepository).save(any(BidOutboxEvent.class));
+        org.mockito.ArgumentCaptor<BidOutboxEvent> outboxCaptor =
+                org.mockito.ArgumentCaptor.forClass(BidOutboxEvent.class);
+        verify(bidOutboxRepository).save(outboxCaptor.capture());
+        BidPlacedEvent publishedEvent = objectMapper.readValue(
+                outboxCaptor.getValue().getPayload(), BidPlacedEvent.class);
+        assertEquals("bid:99", publishedEvent.getEventId());
         org.mockito.ArgumentCaptor<Bid> bidCaptor = org.mockito.ArgumentCaptor.forClass(Bid.class);
         verify(bidRepository).saveAndFlush(bidCaptor.capture());
         assertEquals("accepted-bid", bidCaptor.getValue().getIdempotencyKey());

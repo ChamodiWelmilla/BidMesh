@@ -145,6 +145,7 @@ public class BiddingService {
             auctionRepository.saveAndFlush(auction);
 
             BidPlacedEvent event = BidPlacedEvent.builder()
+                    .eventId("bid:" + bid.getId())
                     .bidId(bid.getId())
                     .auctionId(auctionId)
                     .bidderId(bidder.userId())

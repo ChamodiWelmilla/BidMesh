@@ -4,6 +4,7 @@ import com.bidmesh.catalog.repository.AuctionRepository;
 import com.bidmesh.catalog.config.KafkaConfig;
 import com.bidmesh.catalog.messaging.BidPlacedEvent;
 import com.bidmesh.catalog.model.Auction;
+import com.bidmesh.catalog.repository.ProcessedEventRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ import java.util.Optional;
 public class CatalogBidConsumer {
 
     private final AuctionRepository auctionRepository;
+    private final ProcessedEventRepository processedEventRepository;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
@@ -35,6 +37,13 @@ public class CatalogBidConsumer {
                 || event.getAmount().signum() <= 0
                 || event.getBidCount() <= 0) {
             throw new IllegalArgumentException("Bid event is missing required fields or has invalid values");
+        }
+        String eventId = event.getEventId() == null || event.getEventId().isBlank()
+                ? "bid:" + event.getBidId()
+                : event.getEventId();
+        if (processedEventRepository.insertIfAbsent("bidmesh-catalog-group", eventId) == 0) {
+            log.debug("Skipping duplicate Catalog bid event {}", eventId);
+            return;
         }
         log.info("Catalog Service updating auction {} with new price {}", event.getAuctionId(), event.getAmount());
         Optional<Auction> optionalAuction = auctionRepository.findById(event.getAuctionId());
